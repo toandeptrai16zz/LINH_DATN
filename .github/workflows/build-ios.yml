@@ -38,6 +38,78 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Disable BUILD_LIBRARY_FOR_DISTRIBUTION (fix bridging header error)
+        run: |
+          flutter build ios --release --no-codesign --config-only
+          echo "=== Checking BUILD_LIBRARY_FOR_DISTRIBUTION sources ==="
+          grep -rn "BUILD_LIBRARY_FOR_DISTRIBUTION" ios/ 2>/dev/null | head -n 50 || true
+
+          for xcc in ios/Flutter/Debug.xcconfig ios/Flutter/Release.xcconfig ios/Flutter/Profile.xcconfig; do
+            if [ -f "$xcc" ]; then
+              sed -i '' 's/BUILD_LIBRARY_FOR_DISTRIBUTION *= *YES/BUILD_LIBRARY_FOR_DISTRIBUTION = NO/g' "$xcc"
+              if ! grep -q "BUILD_LIBRARY_FOR_DISTRIBUTION" "$xcc"; then
+                printf '\nBUILD_LIBRARY_FOR_DISTRIBUTION = NO\n' >> "$xcc"
+              fi
+            fi
+          done
+
+          if [ -f "ios/Runner.xcodeproj/project.pbxproj" ]; then
+            sed -i '' 's/BUILD_LIBRARY_FOR_DISTRIBUTION = YES;/BUILD_LIBRARY_FOR_DISTRIBUTION = NO;/g' ios/Runner.xcodeproj/project.pbxproj
+          fi
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          podfile = Path("ios/Podfile")
+          if podfile.exists():
+              text = podfile.read_text()
+              if "BUILD_LIBRARY_FOR_DISTRIBUTION" not in text:
+                  hook = (
+                      "  installer.pods_project.targets.each do |target|\n"
+                      "    target.build_configurations.each do |config|\n"
+                      "      config.build_settings['BUILD_LIBRARY_FOR_DISTRIBUTION'] = 'NO'\n"
+                      "    end\n"
+                      "  end\n"
+                      "  installer.pods_project.build_configurations.each do |config|\n"
+                      "    config.build_settings['BUILD_LIBRARY_FOR_DISTRIBUTION'] = 'NO'\n"
+                      "  end\n"
+                  )
+                  lines = text.splitlines(keepends=True)
+                  start_idx = next(
+                      (i for i, l in enumerate(lines)
+                       if re.match(r"^\s*post_install\s+do\s+\|installer\|\s*(?:#.*)?$", l)),
+                      None,
+                  )
+                  if start_idx is not None:
+                      depth = 1
+                      end_idx = None
+                      for i in range(start_idx + 1, len(lines)):
+                          stripped = re.sub(r"#.*$", "", lines[i]).strip()
+                          if re.search(r"\bdo(\s*\|[^|]*\|)?$", stripped) or re.match(r"^(if|unless|case|def|class|module)\b", stripped):
+                              depth += 1
+                          elif stripped == "end":
+                              depth -= 1
+                          if depth == 0:
+                              end_idx = i
+                              break
+                      if end_idx is not None:
+                          lines.insert(end_idx, hook)
+                          podfile.write_text("".join(lines))
+                          print("Patched post_install in ios/Podfile")
+                      else:
+                          print("WARN: Could not find closing end for post_install")
+                  else:
+                      podfile.write_text(text + f"\npost_install do |installer|\n{hook}end\n")
+                      print("Appended post_install to ios/Podfile")
+          PY
+
+          if [ -f "ios/Podfile" ]; then
+            (cd ios && pod install)
+          fi
+
+          find "ios/Pods/Target Support Files" -name "*.xcconfig" -exec sed -i '' 's/BUILD_LIBRARY_FOR_DISTRIBUTION *= *YES/BUILD_LIBRARY_FOR_DISTRIBUTION = NO/g' {} + 2>/dev/null || true
+
       - name: Build unsigned iOS app
         run: flutter build ios --release --no-codesign
 
