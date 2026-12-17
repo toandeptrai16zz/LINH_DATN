@@ -1,0 +1,13 @@
+fastapi
+uvicorn[standard]
+pydantic
+pydantic-settings
+motor
+pymongo[srv]
+paho-mqtt
+python-dotenv
+passlib[bcrypt]
+bcrypt
+PyJWT
+email-validator
+groq
