@@ -12,3 +12,5 @@ PyJWT
 email-validator
 groq
 httpx
+edge-tts
+gTTS

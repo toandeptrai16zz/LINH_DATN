@@ -1,4 +1,5 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel
 import json
 from datetime import datetime
@@ -8,6 +9,7 @@ from app.core.database import db
 from app.services.mqtt_service import mqtt
 from app.services.websocket_manager import ws_manager
 from app.services.local_ai_service import local_ai
+from app.services.tts_service import synthesize_speech
 from app.api.routers.devices import FIRMWARE_DEVICE_IDS
 
 router = APIRouter()
@@ -15,6 +17,20 @@ router = APIRouter()
 
 class ChatRequest(BaseModel):
     message: str
+
+
+class TTSRequest(BaseModel):
+    text: str
+    voice: str = "google_vi"
+
+
+@router.post("/ai/tts")
+async def ai_tts(req: TTSRequest):
+    result = await synthesize_speech(req.text, voice=req.voice)
+    if not result:
+        raise HTTPException(status_code=503, detail="Không thể tổng hợp giọng nói lúc này")
+    audio_bytes, media_type = result
+    return Response(content=audio_bytes, media_type=media_type)
 
 
 @router.post("/ai/chat")

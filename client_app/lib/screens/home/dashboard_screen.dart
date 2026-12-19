@@ -3,7 +3,6 @@ import 'package:awesome_notifications/awesome_notifications.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_mjpeg/flutter_mjpeg.dart';
-import 'package:flutter_tts/flutter_tts.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
@@ -11,6 +10,7 @@ import '../../services/api_service.dart';
 import '../../services/auth_service.dart';
 import '../../services/biometric_service.dart';
 import '../../services/credential_storage_service.dart';
+import '../../services/voice_service.dart';
 import '../../services/websocket_service.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/constants.dart';
@@ -112,7 +112,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String tr(String key) => _appData[_currentLang]?[key] ?? key;
 
   late stt.SpeechToText _speech;
-  late FlutterTts _flutterTts;
   bool _isListening = false;
   String _spokenText = "";
   String _aiReply = "";
@@ -124,8 +123,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
   void initState() {
     super.initState();
     _speech = stt.SpeechToText();
-    _flutterTts = FlutterTts();
-    _initTts();
     _initSpeech();
     _loadUserInfo();
   }
@@ -324,15 +321,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  void _initTts() async {
-    try {
-      if (await _flutterTts.isLanguageAvailable("vi-VN")) {
-        await _flutterTts.setLanguage("vi-VN");
-        await _flutterTts.setSpeechRate(0.5);
-      }
-    } catch (_) {}
-  }
-
   Future<void> _initSpeech() async {
     try {
       _speechInitialized = await _speech.initialize(
@@ -409,10 +397,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         _isProcessingAI = false;
         _spokenText = "";
       });
-      try {
-        await _flutterTts.stop();
-        await _flutterTts.speak(result['reply']);
-      } catch (_) {}
+      await VoiceService.speak(result['reply'].toString());
     } else {
       setState(() {
         _aiReply = "Xin lỗi, tổng đài AI đang bận.";
@@ -1710,6 +1695,7 @@ class _SettingsTabState extends State<_SettingsTab> {
   bool _notifEnabled = true;
   bool _faceIdEnabled = true;
   int _savedAccountCount = 0;
+  String _selectedVoiceId = 'google_vi';
 
   @override
   void initState() {
@@ -1728,11 +1714,117 @@ class _SettingsTabState extends State<_SettingsTab> {
   Future<void> _loadSecurityPreferences() async {
     final accounts = await CredentialStorageService.getSavedAccounts();
     final current = await CredentialStorageService.getAccountByEmail(widget.userEmail);
+    final voiceId = await VoiceService.getSelectedVoice();
     if (!mounted) return;
     setState(() {
       _savedAccountCount = accounts.length;
       _faceIdEnabled = current?.biometricEnabled ?? true;
+      _selectedVoiceId = voiceId;
     });
+  }
+
+  void _showVoicePickerSheet() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+          child: LiquidGlassBox(
+            borderRadius: 28,
+            blur: 28,
+            opacity: 0.18,
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.record_voice_over_rounded, color: Color(0xFF38BDF8), size: 22),
+                    SizedBox(width: 10),
+                    Text(
+                      "Giọng nói Trợ lý AI",
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                ...VoiceService.options.map((opt) {
+                  final active = _selectedVoiceId == opt.id;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: GestureDetector(
+                      onTap: () async {
+                        await VoiceService.setSelectedVoice(opt.id);
+                        setSheetState(() => _selectedVoiceId = opt.id);
+                        if (mounted) setState(() => _selectedVoiceId = opt.id);
+                        VoiceService.speak(
+                          "Xin chào, mình là trợ lý nhà thông minh đây!",
+                          overrideVoice: opt.id,
+                        );
+                      },
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(18),
+                          color: active
+                              ? const Color(0xFF38BDF8).withValues(alpha: 0.24)
+                              : Colors.white.withValues(alpha: 0.08),
+                          border: Border.all(
+                            color: active
+                                ? const Color(0xFF38BDF8)
+                                : Colors.white.withValues(alpha: 0.14),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    opt.label,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 14.5,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    opt.subtitle,
+                                    style: TextStyle(
+                                      color: Colors.white.withValues(alpha: 0.65),
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Icon(
+                              active
+                                  ? Icons.volume_up_rounded
+                                  : Icons.play_circle_outline_rounded,
+                              color: active ? const Color(0xFF7DD3FC) : Colors.white60,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _toggleFaceId(bool value) async {
@@ -2215,6 +2307,37 @@ class _SettingsTabState extends State<_SettingsTab> {
           ),
         ),
         _sectionLabel(widget.tr('general')),
+        GestureDetector(
+          onTap: _showVoicePickerSheet,
+          child: LiquidGlassBox(
+            borderRadius: 20,
+            opacity: 0.12,
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                const Icon(Icons.record_voice_over_rounded, color: Color(0xFF38BDF8)),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        "Giọng nói Trợ lý AI",
+                        style: TextStyle(color: Colors.white, fontSize: 15),
+                      ),
+                      Text(
+                        VoiceService.getOptionById(_selectedVoiceId).label,
+                        style: const TextStyle(color: Colors.white54, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(Icons.chevron_right_rounded, color: Colors.white54),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
         LiquidGlassBox(
           borderRadius: 20,
           opacity: 0.12,

@@ -346,27 +346,37 @@ class LocalSmartHomeAI:
             return None
         try:
             dev_lines = [
-                f"- NAME: {d.get('name')}, ID: {d.get('device_id')}, ROOM: {d.get('room', '')}, TYPE: {d.get('type', '')}, STATUS: {'ON' if d.get('status') else 'OFF'}"
+                f"- Tên: {d.get('name')}, ID: {d.get('device_id')}, Phòng: {d.get('room', '')}, Loại: {d.get('type', '')}, Trạng thái: {'Đang bật' if d.get('status') else 'Đang tắt'}"
                 for d in all_devices
             ]
             sensor_str = (
-                f"Nhiệt độ: {sensor.get('temperature', '--')}°C, Độ ẩm: {sensor.get('humidity', '--')}%"
+                f"Nhiệt độ {sensor.get('temperature', '--')} độ C, độ ẩm {sensor.get('humidity', '--')} phần trăm"
                 if sensor
                 else "Chưa có dữ liệu cảm biến"
             )
             prompt = (
-                "Bạn là 'Nhà' - trợ lý AI SmartHome Gen Z thân thiện, trả lời tiếng Việt có dấu.\n"
-                f"Cảm biến: {sensor_str}\n"
-                f"Thiết bị:\n" + ("\n".join(dev_lines) or "Không có") + "\n"
-                'Chỉ trả về JSON: {"device_id": ["id"], "action": true/false/null, "reply": "câu trả lời"}'
+                "Bạn là trợ lý nhà thông minh nói tiếng Việt tự nhiên, gần gũi như người thật.\n"
+                f"Cảm biến hiện tại: {sensor_str}.\n"
+                "Danh sách thiết bị hiện có:\n"
+                + ("\n".join(dev_lines) if dev_lines else "Chưa có thiết bị nào")
+                + "\n\nQUY TẮC BẮT BUỘC:\n"
+                "1. Chỉ được điều khiển các ID có trong danh sách thiết bị ở trên.\n"
+                "2. Câu trả lời `reply` phải ngắn gọn (1 đến 2 câu), tự nhiên như văn nói tiếng Việt đời thường, KHÔNG dùng emoji hay ký tự đặc biệt để đọc thành tiếng nghe thật mượt.\n"
+                "3. Nếu người dùng chỉ hỏi thăm, trò chuyện hoặc hỏi nhiệt độ/trạng thái, đặt `device_id` là [] và `action` là null.\n"
+                '4. Chỉ trả về đúng 1 JSON hợp lệ: {"device_id": ["id"], "action": true/false/null, "reply": "câu trả lời tự nhiên"}'
             )
-            async with httpx.AsyncClient(timeout=8.0) as client:
+            async with httpx.AsyncClient(timeout=20.0) as client:
                 res = await client.post(
                     f"{settings.OLLAMA_URL.rstrip('/')}/api/chat",
                     json={
                         "model": settings.OLLAMA_MODEL,
                         "stream": False,
                         "format": "json",
+                        "keep_alive": "30m",
+                        "options": {
+                            "temperature": 0.45,
+                            "num_predict": 140,
+                        },
                         "messages": [
                             {"role": "system", "content": prompt},
                             {"role": "user", "content": message},
@@ -375,7 +385,10 @@ class LocalSmartHomeAI:
                 )
                 if res.status_code == 200:
                     content = res.json().get("message", {}).get("content", "")
-                    return json.loads(content.replace("```json", "").replace("```", "").strip())
+                    parsed = json.loads(content.replace("```json", "").replace("```", "").strip())
+                    if isinstance(parsed, dict) and "reply" in parsed:
+                        parsed["engine"] = f"ollama:{settings.OLLAMA_MODEL}"
+                        return parsed
         except Exception as e:
             print(f"⚠️ Ollama local chưa sẵn sàng, chuyển sang Local NLU: {e}")
         return None

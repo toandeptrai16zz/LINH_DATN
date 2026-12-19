@@ -32,6 +32,7 @@ dependencies:
   flutter_mjpeg: ^2.0.3
   url_launcher: ^6.3.3
   local_auth: ^2.3.0
+  audioplayers: ^6.1.0
 
 dependency_overrides:
   http: ^1.2.0

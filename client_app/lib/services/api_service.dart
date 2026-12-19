@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import '../utils/constants.dart';
 
@@ -258,17 +259,42 @@ class ApiService {
       final response = await http.post(
         Uri.parse('${Constants.baseUrl}/ai/chat'),
         headers: {
+          ..._defaultHeaders,
           "Content-Type": "application/json; charset=UTF-8",
-          "bypass-tunnel-reminder": "true"
         },
         body: jsonEncode({"message": text}),
-      ).timeout(const Duration(seconds: 10)); // AI có thể phản hồi chậm 1-2s
+      ).timeout(const Duration(seconds: 22));
       
       if (response.statusCode == 200) {
         return jsonDecode(utf8.decode(response.bodyBytes));
       }
     } catch (e) {
       print("Lỗi AI Chat: $e");
+    }
+    return null;
+  }
+
+  // Tổng hợp giọng nói tự nhiên từ Backend (Google / Piper Neural / Edge Neural)
+  static Future<({Uint8List bytes, String mimeType})?> synthesizeSpeech(
+    String text, {
+    String voice = 'google_vi',
+  }) async {
+    try {
+      final response = await http.post(
+        Uri.parse('${Constants.baseUrl}/ai/tts'),
+        headers: {
+          ..._defaultHeaders,
+          "Content-Type": "application/json; charset=UTF-8",
+        },
+        body: jsonEncode({"text": text, "voice": voice}),
+      ).timeout(const Duration(seconds: 12));
+
+      if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
+        final contentType = response.headers['content-type'] ?? 'audio/mpeg';
+        return (bytes: response.bodyBytes, mimeType: contentType.split(';').first.trim());
+      }
+    } catch (e) {
+      print("Lỗi TTS Server: $e");
     }
     return null;
   }
