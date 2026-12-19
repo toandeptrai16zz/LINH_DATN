@@ -63,30 +63,36 @@ class MQTTService:
                     self.last_ai_alert_time = current_time
 
                     async def process_security_ai():
-                        from groq import AsyncGroq
                         from app.services.websocket_manager import ws_manager
+                        from app.services.local_ai_service import local_ai
                         try:
-                            if not settings.GROQ_API_KEY:
-                                raise ValueError("Chưa cài GROQ_API_KEY")
-                            groq_client = AsyncGroq(api_key=settings.GROQ_API_KEY)
                             now_hour = datetime.now().hour
-                            prompt = f'''Bạn là AI An Ninh. Hiện tại là {now_hour} giờ. Cảm biến hồng ngoại phát hiện có chuyển động lạ trong nhà!
+                            ai_result = None
+                            if settings.GROQ_API_KEY:
+                                try:
+                                    from groq import AsyncGroq
+                                    groq_client = AsyncGroq(api_key=settings.GROQ_API_KEY)
+                                    prompt = f'''Bạn là AI An Ninh. Hiện tại là {now_hour} giờ. Cảm biến hồng ngoại phát hiện có chuyển động lạ trong nhà!
 Nếu là ban đêm (22h - 5h sáng), hãy bật báo động còi và báo tin khẩn cấp. Nếu là ban ngày, chỉ báo tin bình thường.
 Trả về JSON duy nhất: {{"is_threat": true/false, "action": "turn_on_lights", "message": "Thông báo Push Notification bằng giọng văn cảnh sát hoặc quản gia bảo vệ"}}'''
-                            response = await groq_client.chat.completions.create(
-                                model="llama-3.3-70b-versatile",
-                                messages=[{"role": "user", "content": prompt}],
-                                temperature=0.2
-                            )
-                            result_text = response.choices[0].message.content.replace("```json", "").replace("```", "").strip()
-                            ai_result = json.loads(result_text)
+                                    response = await groq_client.chat.completions.create(
+                                        model="llama-3.3-70b-versatile",
+                                        messages=[{"role": "user", "content": prompt}],
+                                        temperature=0.2
+                                    )
+                                    result_text = response.choices[0].message.content.replace("```json", "").replace("```", "").strip()
+                                    ai_result = json.loads(result_text)
+                                except Exception:
+                                    ai_result = None
+
+                            if ai_result is None:
+                                ai_result = local_ai.evaluate_security_alert(now_hour)
 
                             print(f"🚨 AI Security Alert: {ai_result.get('message')}")
                             if ai_result.get("is_threat"):
                                 await self.publish("smarthome/devices/den_phong_khach/control", "ON")
                                 await self.publish("smarthome/camera/flash", "ON")
 
-                            # ✅ FIX: alert_type = "security" → Flutter hiển thị Push Notification
                             await ws_manager.broadcast({
                                 "type": "ai_alert",
                                 "message": ai_result.get("message", "Phát hiện đột nhập!"),
@@ -117,27 +123,34 @@ Trả về JSON duy nhất: {{"is_threat": true/false, "action": "turn_on_lights
                     self.last_ai_alert_time = current_time
 
                     async def process_ai():
-                        from groq import AsyncGroq
                         from app.services.websocket_manager import ws_manager
+                        from app.services.local_ai_service import local_ai
                         try:
-                            if not settings.GROQ_API_KEY:
-                                raise ValueError("Chưa cài GROQ_API_KEY trong .env")
-                            groq_client = AsyncGroq(api_key=settings.GROQ_API_KEY)
-                            prompt = f"""Nhiệt độ trong nhà hiện tại là {temp}°C, độ ẩm {hum}%.
+                            ai_result = None
+                            if settings.GROQ_API_KEY:
+                                try:
+                                    from groq import AsyncGroq
+                                    groq_client = AsyncGroq(api_key=settings.GROQ_API_KEY)
+                                    prompt = f"""Nhiệt độ trong nhà hiện tại là {temp}°C, độ ẩm {hum}%.
 Bạn là trợ lý AI quản gia nhà thông minh. Thời tiết đang nóng (trên 31 độ), hãy quyết định BẬT quạt.
 Tạo câu thông báo ngắn gọn bằng tiếng Việt vui vẻ thân thiện (dưới 15 chữ).
 Trả về ĐÚNG 1 JSON, KHÔNG markdown: {{"fan_action": true, "message": "Câu thông báo"}}"""
-                            response = await groq_client.chat.completions.create(
-                                model="llama-3.3-70b-versatile",
-                                messages=[{"role": "user", "content": prompt}],
-                                temperature=0.3
-                            )
-                            result_text = response.choices[0].message.content.replace("```json", "").replace("```", "").strip()
-                            ai_result = json.loads(result_text)
+                                    response = await groq_client.chat.completions.create(
+                                        model="llama-3.3-70b-versatile",
+                                        messages=[{"role": "user", "content": prompt}],
+                                        temperature=0.3
+                                    )
+                                    result_text = response.choices[0].message.content.replace("```json", "").replace("```", "").strip()
+                                    ai_result = json.loads(result_text)
+                                except Exception:
+                                    ai_result = None
+
+                            if ai_result is None:
+                                ai_result = local_ai.evaluate_cooling_alert(temp, hum)
+
                             if ai_result.get("fan_action"):
-                                print(f"🤖 AI Groq quyết định bật quạt: {ai_result.get('message')}")
+                                print(f"🤖 AI tự động bật quạt: {ai_result.get('message')}")
                                 await self.publish("smarthome/devices/fan_1/control", "ON")
-                                # ✅ FIX: alert_type = "info" → Flutter hiển thị Dialog (không phải push notif)
                                 await ws_manager.broadcast({
                                     "type": "ai_alert",
                                     "message": ai_result.get("message", "Nóng quá! AI bật Quạt cho bạn nha! 🌀"),
@@ -146,15 +159,7 @@ Trả về ĐÚNG 1 JSON, KHÔNG markdown: {{"fan_action": true, "message": "Câ
                                     "alert_type": "info"
                                 })
                         except Exception as ai_e:
-                            print(f"❌ Lỗi AI Groq tự động làm mát: {ai_e}")
-                            from app.services.websocket_manager import ws_manager
-                            await ws_manager.broadcast({
-                                "type": "ai_alert",
-                                "message": f"Lỗi AI: {ai_e}",
-                                "device_id": "fan_1",
-                                "status": False,
-                                "alert_type": "info"
-                            })
+                            print(f"❌ Lỗi AI tự động làm mát: {ai_e}")
 
                     if self.loop is not None and self.loop.is_running():
                         asyncio.run_coroutine_threadsafe(process_ai(), self.loop)

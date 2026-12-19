@@ -159,9 +159,30 @@ async def google_login(session_id: str = Query(..., min_length=8)):
     return RedirectResponse(f"https://accounts.google.com/o/oauth2/v2/auth?{params}")
 
 
-def _oauth_result_html(title: str, subtitle: str, ok: bool = True) -> HTMLResponse:
+def _oauth_result_html(
+    title: str,
+    subtitle: str,
+    ok: bool = True,
+    deep_link: str | None = None,
+) -> HTMLResponse:
     accent = "#34D399" if ok else "#FB7185"
     icon = "✓" if ok else "✕"
+    action_btn = (
+        f'<a class="btn" href="{deep_link}">Quay lại ứng dụng AIoT SmartHome</a>'
+        if deep_link
+        else ""
+    )
+    auto_script = (
+        f"""
+      <script>
+        setTimeout(function () {{
+          window.location.href = "{deep_link}";
+        }}, 450);
+      </script>
+        """
+        if (ok and deep_link)
+        else ""
+    )
     return HTMLResponse(f"""
     <!DOCTYPE html>
     <html lang="vi">
@@ -178,7 +199,7 @@ def _oauth_result_html(title: str, subtitle: str, ok: bool = True) -> HTMLRespon
           color: #fff;
         }}
         .glass {{
-          padding: 36px 32px; border-radius: 28px; text-align: center; max-width: 360px;
+          padding: 36px 32px; border-radius: 28px; text-align: center; max-width: 360px; margin: 0 20px;
           background: linear-gradient(135deg, rgba(255,255,255,0.18), rgba(255,255,255,0.05));
           backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px);
           border: 1px solid rgba(255,255,255,0.28);
@@ -192,6 +213,11 @@ def _oauth_result_html(title: str, subtitle: str, ok: bool = True) -> HTMLRespon
         }}
         h2 {{ margin: 0 0 10px; font-size: 22px; }}
         p {{ margin: 0; color: rgba(255,255,255,0.75); line-height: 1.5; font-size: 14px; }}
+        .btn {{
+          display: inline-block; margin-top: 20px; padding: 12px 20px; border-radius: 16px;
+          color: #fff; text-decoration: none; font-weight: 700; font-size: 14px;
+          background: rgba(56, 189, 248, 0.35); border: 1px solid rgba(255,255,255,0.35);
+        }}
       </style>
     </head>
     <body>
@@ -199,7 +225,9 @@ def _oauth_result_html(title: str, subtitle: str, ok: bool = True) -> HTMLRespon
         <div class="badge">{icon}</div>
         <h2>{title}</h2>
         <p>{subtitle}</p>
+        {action_btn}
       </div>
+      {auto_script}
     </body>
     </html>
     """)
@@ -297,7 +325,9 @@ async def google_callback(
 
     return _oauth_result_html(
         "Đăng nhập thành công!",
-        f"Xin chào {full_name}. Hãy đóng tab trình duyệt này và quay lại ứng dụng AIoT SmartHome."
+        f"Xin chào {full_name}. Đang tự động quay lại ứng dụng AIoT SmartHome...",
+        ok=True,
+        deep_link=f"aiotsmarthome://auth-callback?session_id={state}&status=ok",
     )
 
 

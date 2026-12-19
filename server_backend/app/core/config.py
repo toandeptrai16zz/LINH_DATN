@@ -10,6 +10,8 @@ class Settings(BaseSettings):
     MQTT_PASSWORD: str = ""
     GEMINI_API_KEY: str = ""
     GROQ_API_KEY: str = ""
+    OLLAMA_URL: str = "http://127.0.0.1:11434"
+    OLLAMA_MODEL: str = ""
     JWT_SECRET_KEY: str = ""
 
     # SMTP Config

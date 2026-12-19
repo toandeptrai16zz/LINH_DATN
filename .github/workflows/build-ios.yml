@@ -46,6 +46,13 @@ jobs:
             /usr/libexec/PlistBuddy -c "Add :LSApplicationQueriesSchemes array" "$PLIST" 2>/dev/null || true
             /usr/libexec/PlistBuddy -c "Add :LSApplicationQueriesSchemes:0 string https" "$PLIST" 2>/dev/null || true
             /usr/libexec/PlistBuddy -c "Add :LSApplicationQueriesSchemes:1 string http" "$PLIST" 2>/dev/null || true
+
+            /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes array" "$PLIST" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0 dict" "$PLIST" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleTypeRole string Editor" "$PLIST" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLName string com.smarthome.auth" "$PLIST" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" "$PLIST" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string aiotsmarthome" "$PLIST" 2>/dev/null || true
           fi
 
       - name: Install dependencies

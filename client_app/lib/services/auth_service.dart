@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'dart:math';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -212,11 +214,14 @@ class AuthService {
   }) async {
     final sessionId = _generateSessionId();
     final loginUri = Uri.parse('$baseUrl/google/login?session_id=$sessionId');
+    final useInAppBrowser = !kIsWeb && (Platform.isIOS || Platform.isAndroid);
 
     try {
       final launched = await launchUrl(
         loginUri,
-        mode: LaunchMode.externalApplication,
+        mode: useInAppBrowser
+            ? LaunchMode.inAppBrowserView
+            : LaunchMode.externalApplication,
       );
       if (!launched) {
         return {
@@ -225,10 +230,19 @@ class AuthService {
         };
       }
 
-      for (int i = 0; i < 80; i++) {
-        await Future.delayed(const Duration(milliseconds: 1500));
+      Future<void> dismissBrowserIfNeeded() async {
+        if (useInAppBrowser) {
+          try {
+            await closeInAppWebView();
+          } catch (_) {}
+        }
+      }
+
+      for (int i = 0; i < 120; i++) {
+        await Future.delayed(const Duration(milliseconds: 1000));
 
         if (isCancelled != null && isCancelled()) {
+          await dismissBrowserIfNeeded();
           return {
             'success': false,
             'cancelled': true,
@@ -255,6 +269,7 @@ class AuthService {
                 rememberAccount: true,
                 biometricEnabled: true,
               );
+              await dismissBrowserIfNeeded();
               return {
                 'success': true,
                 'message': 'Chào mừng ${data['full_name'] ?? 'bạn'}!',
@@ -263,11 +278,13 @@ class AuthService {
                 'needs_password': data['needs_password'] == true,
               };
             } else if (status == 'failed') {
+              await dismissBrowserIfNeeded();
               return {
                 'success': false,
                 'message': data['detail'] ?? 'Đăng nhập Google thất bại',
               };
             } else if (status == 'expired') {
+              await dismissBrowserIfNeeded();
               return {
                 'success': false,
                 'message': 'Phiên đăng nhập Google đã hết hạn, vui lòng thử lại.',
@@ -277,6 +294,7 @@ class AuthService {
         } catch (_) {}
       }
 
+      await dismissBrowserIfNeeded();
       return {
         'success': false,
         'message': 'Hết thời gian chờ đăng nhập Google.',
