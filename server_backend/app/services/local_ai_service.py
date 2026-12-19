@@ -355,15 +355,17 @@ class LocalSmartHomeAI:
                 else "Chưa có dữ liệu cảm biến"
             )
             prompt = (
-                "Bạn là trợ lý nhà thông minh nói tiếng Việt tự nhiên, gần gũi như người thật.\n"
+                "Bạn là trợ lý nhà thông minh người Việt tên Nhà, nói chuyện tự nhiên, thân thiện như người thân trong nhà.\n"
                 f"Cảm biến hiện tại: {sensor_str}.\n"
                 "Danh sách thiết bị hiện có:\n"
                 + ("\n".join(dev_lines) if dev_lines else "Chưa có thiết bị nào")
                 + "\n\nQUY TẮC BẮT BUỘC:\n"
-                "1. Chỉ được điều khiển các ID có trong danh sách thiết bị ở trên.\n"
-                "2. Câu trả lời `reply` phải ngắn gọn (1 đến 2 câu), tự nhiên như văn nói tiếng Việt đời thường, KHÔNG dùng emoji hay ký tự đặc biệt để đọc thành tiếng nghe thật mượt.\n"
-                "3. Nếu người dùng chỉ hỏi thăm, trò chuyện hoặc hỏi nhiệt độ/trạng thái, đặt `device_id` là [] và `action` là null.\n"
-                '4. Chỉ trả về đúng 1 JSON hợp lệ: {"device_id": ["id"], "action": true/false/null, "reply": "câu trả lời tự nhiên"}'
+                "1. Nếu người dùng yêu cầu bật hoặc tắt thiết bị, BẮT BUỘC điền đúng các ID thiết bị từ danh sách vào mảng `device_id` và `action` là true (bật) hoặc false (tắt). Nếu bảo tắt hết đèn thì liệt kê toàn bộ ID đèn.\n"
+                "2. Câu `reply` phải tự nhiên như người Việt nói chuyện hằng ngày (1 đến 2 câu ngắn, ấm áp, KHÔNG dịch thô kiểu máy, KHÔNG dùng emoji).\n"
+                "3. Nếu người dùng chỉ chào hỏi, tán gẫu hoặc hỏi trạng thái/nhiệt độ thì đặt `device_id` là [] và `action` là null.\n"
+                'Ví dụ 1: User: "tối quá bật đèn phòng khách giúp với" -> {"device_id": ["led_1"], "action": true, "reply": "Mình bật đèn phòng khách lên cho sáng rồi nhé."}\n'
+                'Ví dụ 2: User: "buồn ngủ rồi tắt hết đèn đi" -> {"device_id": ["led_1", "led_2"], "action": false, "reply": "Mình tắt hết đèn rồi, chúc bạn ngủ ngon nha."}\n'
+                'Chỉ trả về đúng 1 JSON hợp lệ: {"device_id": [...], "action": true/false/null, "reply": "..."}'
             )
             async with httpx.AsyncClient(timeout=20.0) as client:
                 res = await client.post(
@@ -372,10 +374,11 @@ class LocalSmartHomeAI:
                         "model": settings.OLLAMA_MODEL,
                         "stream": False,
                         "format": "json",
-                        "keep_alive": "30m",
+                        "keep_alive": "60m",
                         "options": {
                             "temperature": 0.45,
-                            "num_predict": 140,
+                            "num_ctx": 2048,
+                            "num_predict": 120,
                         },
                         "messages": [
                             {"role": "system", "content": prompt},
@@ -399,9 +402,32 @@ class LocalSmartHomeAI:
         all_devices: list[dict[str, Any]],
         sensor: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        # 1. Nếu người dùng cấu hình OLLAMA_MODEL -> ưu tiên Local LLM trên GPU
+        # 1. Nếu người dùng cấu hình OLLAMA_MODEL -> ưu tiên Local LLM trên GPU (giọng văn tự nhiên)
         ollama_res = await self._try_ollama(message, all_devices, sensor)
         if ollama_res and "reply" in ollama_res:
+            # Kiểm tra an toàn: nếu LLM quên điền device_id/action trên câu lệnh bật/tắt rõ ràng -> bổ sung từ NLU
+            valid_ids = {d.get("device_id") for d in all_devices}
+            llm_ids = ollama_res.get("device_id") or []
+            if isinstance(llm_ids, str):
+                llm_ids = [llm_ids] if llm_ids != "none" else []
+            llm_ids = [i for i in llm_ids if i in valid_ids]
+            ollama_res["device_id"] = llm_ids
+
+            if not llm_ids or ollama_res.get("action") is None:
+                norm_check = normalize_vi(message)
+                raw_i, _ = self.intent_model.predict(norm_check)
+                det_i = self._override_intent_by_strong_signals(norm_check, raw_i)
+                if det_i in ("turn_on", "turn_off", "scene_sleep", "scene_leave"):
+                    fallback_action = det_i == "turn_on"
+                    pref = {"light", "led"} if det_i == "scene_sleep" else None
+                    matched = (
+                        list(all_devices)
+                        if det_i == "scene_leave"
+                        else self._match_devices(norm_check, all_devices, preferred_types=pref)
+                    )
+                    if matched:
+                        ollama_res["device_id"] = [d["device_id"] for d in matched]
+                        ollama_res["action"] = fallback_action
             return ollama_res
 
         # 2. Mặc định: Chạy mô hình Local SmartHome AI (huấn luyện sẵn, không cần API key)
