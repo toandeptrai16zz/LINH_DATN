@@ -29,3 +29,10 @@ class OTPModel(BaseModel):
     email: EmailStr
     otp: str
     expires_at: datetime
+
+class SetPasswordRequest(BaseModel):
+    email: EmailStr
+    new_password: str
+
+class SessionLoginRequest(BaseModel):
+    access_token: str

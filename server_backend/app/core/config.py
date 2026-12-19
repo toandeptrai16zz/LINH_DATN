@@ -10,13 +10,18 @@ class Settings(BaseSettings):
     MQTT_PASSWORD: str = ""
     GEMINI_API_KEY: str = ""
     GROQ_API_KEY: str = ""
-    JWT_SECRET_KEY: str = ""  # ✅ Thêm biến riêng cho JWT
+    JWT_SECRET_KEY: str = ""
 
     # SMTP Config
     SMTP_SERVER: str = "smtp.gmail.com"
     SMTP_PORT: int = 465
     SMTP_USER: str = ""
     SMTP_PASS: str = ""
+
+    # Google OAuth2 Config
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    GOOGLE_REDIRECT_URI: str = "http://127.0.0.1:8000/api/auth/google/callback"
 
     # ESP32/NodeMCU Pin Pool (Mapping Label -> GPIO Number)
     ESP32_PIN_MAP: dict = {
@@ -32,5 +37,6 @@ class Settings(BaseSettings):
 
     class Config:
         env_file = ".env"
+        extra = "ignore"
 
 settings = Settings()

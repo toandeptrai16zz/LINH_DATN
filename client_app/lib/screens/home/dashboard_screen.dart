@@ -1,47 +1,98 @@
+import 'dart:async';
+import 'package:awesome_notifications/awesome_notifications.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'dart:async'; // Bổ sung thư viện cho Timer
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:speech_to_text/speech_to_text.dart' as stt;
+import 'package:flutter_mjpeg/flutter_mjpeg.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:speech_to_text/speech_to_text.dart' as stt;
+import '../../services/api_service.dart';
+import '../../services/auth_service.dart';
+import '../../services/biometric_service.dart';
+import '../../services/credential_storage_service.dart';
+import '../../services/websocket_service.dart';
 import '../../theme/app_theme.dart';
+import '../../utils/constants.dart';
+import '../../widgets/device_card.dart';
+import '../../widgets/env_info_card.dart';
+import '../../widgets/liquid_glass.dart';
 import '../auth/login_screen.dart';
-import '../automation/schedule_screen.dart'; 
-import '../device/share_device_screen.dart'; 
-import '../../services/api_service.dart'; // Import API Service
-import '../../services/websocket_service.dart'; // Import WebSocket Realtime
-import 'package:awesome_notifications/awesome_notifications.dart';
-import 'package:flutter_mjpeg/flutter_mjpeg.dart'; // Import thư viện Mjpeg
+import '../automation/schedule_screen.dart';
+import '../device/share_device_screen.dart';
 
-// Dữ liệu từ điển đa ngôn ngữ
-final Map<String, Map<String, String>> _appData = {
+typedef JsonMap = Map<String, dynamic>;
+typedef LangDict = Map<String, String>;
+
+final Map<String, LangDict> _appData = {
   'vi': {
-    'nav_home': 'Trang chủ', 'nav_auto': 'Lịch trình', 'nav_analytics': 'Thống kê', 'nav_settings': 'Cài đặt',
-    'welcome': 'Chào mừng', 'my_devices': 'Thiết bị của tôi', 'temp': 'Nhiệt độ', 'hum': 'Độ ẩm',
-    'auto_title': 'Lịch trình', 'today': 'Hôm nay', 'evening': 'Buổi tối',
-    'analytics_title': 'Thống kê', 'total_power': 'Tổng điện năng', 'weekly_usage': 'Tiêu thụ tuần này', 'device_usage': 'Thiết bị tiêu thụ',
-    'settings_title': 'Cài đặt', 'general': 'CHUNG', 'push_notif': 'Thông báo đẩy', 'language': 'Ngôn ngữ', 'theme': 'Chế độ tối',
-    'device': 'THIẾT BỊ', 'ai_config': 'Cấu hình AI', 'automation': 'Tự động hóa', 'logout': 'Đăng xuất',
-    'confirm_logout': 'Bạn có chắc chắn muốn đăng xuất không?', 'cancel': 'Hủy', 'add_device': 'Thêm thiết bị', 'enter_name': 'Nhập tên thiết bị...', 'add_now': 'Thêm ngay',
-    'add_schedule': 'Tạo lịch trình mới', 'save_schedule': 'Lưu lịch trình', 'delete_schedule': 'Đã xóa lịch trình',
-    'repeat': 'Lặp lại', 'action': 'Hành động', 'smart_socket': 'Ổ cắm thông minh', 'turn_on': 'BẬT nguồn',
-    'task_name': 'Tên tác vụ',
+    'nav_home': 'Trang chủ',
+    'nav_auto': 'Lịch trình',
+    'nav_analytics': 'Thống kê',
+    'nav_settings': 'Cài đặt',
+    'welcome': 'Chào mừng trở lại',
+    'my_devices': 'Thiết bị của tôi',
+    'temp': 'Nhiệt độ',
+    'hum': 'Độ ẩm',
+    'auto_title': 'Lịch trình',
+    'add_schedule': 'Thêm lịch trình',
+    'repeat': 'Lặp lại theo ngày',
+    'save_schedule': 'Lưu lịch trình',
+    'delete_schedule': 'Đã xóa lịch trình!',
+    'analytics_title': 'Thống kê',
+    'total_power': 'Tổng điện năng',
+    'weekly_usage': 'Tiêu thụ tuần này',
+    'device_usage': 'Thiết bị tiêu thụ',
+    'settings_title': 'Cài đặt',
+    'general': 'CHUNG',
+    'security': 'TÀI KHOẢN & BẢO MẬT',
+    'push_notif': 'Thông báo đẩy',
+    'language': 'Ngôn ngữ',
+    'theme': 'Nền Aurora sâu',
+    'device': 'THIẾT BỊ',
+    'ai_config': 'Cấu hình AI',
+    'automation': 'Tự động hóa',
+    'logout': 'Đăng xuất',
+    'confirm_logout': 'Bạn có chắc chắn muốn đăng xuất không?',
+    'cancel': 'Hủy',
+    'add_device': 'Thêm thiết bị',
+    'add_now': 'Thêm ngay',
   },
   'en': {
-    'nav_home': 'Home', 'nav_auto': 'Automation', 'nav_analytics': 'Analytics', 'nav_settings': 'Settings',
-    'welcome': 'Welcome Home', 'my_devices': 'My Devices', 'temp': 'Temp', 'hum': 'Humidity',
-    'auto_title': 'Automation', 'today': 'Today', 'evening': 'Evening',
-    'analytics_title': 'Analytics', 'total_power': 'Total Power', 'weekly_usage': 'Weekly Usage', 'device_usage': 'Device Consumption',
-    'settings_title': 'Settings', 'general': 'GENERAL', 'push_notif': 'Push Notification', 'language': 'Language', 'theme': 'Dark Mode',
-    'device': 'DEVICE', 'ai_config': 'AI Configuration', 'automation': 'Automation', 'logout': 'Log Out',
-    'confirm_logout': 'Are you sure you want to log out?', 'cancel': 'Cancel', 'add_device': 'Add Device', 'enter_name': 'Enter device name...', 'add_now': 'Add Now',
-    'add_schedule': 'New Schedule', 'save_schedule': 'Save Schedule', 'delete_schedule': 'Schedule deleted',
-    'repeat': 'Repeat', 'action': 'Action', 'smart_socket': 'Smart Socket', 'turn_on': 'Turn ON',
-    'task_name': 'Task Name',
+    'nav_home': 'Home',
+    'nav_auto': 'Automation',
+    'nav_analytics': 'Analytics',
+    'nav_settings': 'Settings',
+    'welcome': 'Welcome Home',
+    'my_devices': 'My Devices',
+    'temp': 'Temperature',
+    'hum': 'Humidity',
+    'auto_title': 'Automation',
+    'add_schedule': 'Add Schedule',
+    'repeat': 'Repeat Days',
+    'save_schedule': 'Save Schedule',
+    'delete_schedule': 'Schedule deleted!',
+    'analytics_title': 'Analytics',
+    'total_power': 'Total Power',
+    'weekly_usage': 'Weekly Usage',
+    'device_usage': 'Device Consumption',
+    'settings_title': 'Settings',
+    'general': 'GENERAL',
+    'security': 'ACCOUNT & SECURITY',
+    'push_notif': 'Push Notifications',
+    'language': 'Language',
+    'theme': 'Deep Aurora Theme',
+    'device': 'DEVICE',
+    'ai_config': 'AI Configuration',
+    'automation': 'Automation',
+    'logout': 'Log Out',
+    'confirm_logout': 'Are you sure you want to log out?',
+    'cancel': 'Cancel',
+    'add_device': 'Add Device',
+    'add_now': 'Add Now',
   }
 };
 
-// --- MÀN HÌNH CHÍNH DASHBOARD ---
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
   @override
@@ -54,19 +105,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
   bool _isDarkMode = true;
   String _userName = "";
   String _userEmail = "";
+  String _userAvatar = "";
 
   void _changeLanguage(String langCode) => setState(() => _currentLang = langCode);
   void _toggleTheme(bool isDark) => setState(() => _isDarkMode = isDark);
   String tr(String key) => _appData[_currentLang]?[key] ?? key;
 
-  // --- AI VOICE ASSISTANT STATE ---
   late stt.SpeechToText _speech;
   late FlutterTts _flutterTts;
   bool _isListening = false;
   String _spokenText = "";
   String _aiReply = "";
   bool _isProcessingAI = false;
-  String _targetLocaleId = "vi-VN"; // Mặc định
+  String _targetLocaleId = "vi-VN";
   bool _speechInitialized = false;
 
   @override
@@ -75,41 +126,217 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _speech = stt.SpeechToText();
     _flutterTts = FlutterTts();
     _initTts();
-    _initSpeech(); // Khởi tạo STT ngay từ đầu
+    _initSpeech();
     _loadUserInfo();
   }
 
-  void _loadUserInfo() async {
+  Future<void> _loadUserInfo() async {
     final prefs = await SharedPreferences.getInstance();
+    final needsPassword = prefs.getBool('needs_password') ?? false;
+    if (!mounted) return;
     setState(() {
       _userName = prefs.getString('user_name') ?? "Khách";
       _userEmail = prefs.getString('user_email') ?? "guest@aiot.vn";
+      _userAvatar = prefs.getString('user_avatar') ?? "";
     });
+    if (needsPassword && _userEmail.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _showSetPasswordDialog();
+      });
+    }
+  }
+
+  void _showSetPasswordDialog() {
+    final passCtrl = TextEditingController();
+    bool saving = false;
+    bool obscure = true;
+    bool enableFaceId = true;
+
+    showGeneralDialog(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'SetPassword',
+      barrierColor: Colors.black54,
+      transitionDuration: const Duration(milliseconds: 240),
+      transitionBuilder: (_, anim, __, child) {
+        final curved = CurvedAnimation(parent: anim, curve: Curves.easeOutBack);
+        return FadeTransition(
+          opacity: anim,
+          child: ScaleTransition(
+            scale: Tween(begin: 0.92, end: 1.0).animate(curved),
+            child: child,
+          ),
+        );
+      },
+      pageBuilder: (dialogCtx, _, __) => StatefulBuilder(
+        builder: (ctx, setDialogState) => Center(
+          child: Material(
+            color: Colors.transparent,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: LiquidGlassBox(
+                borderRadius: 28,
+                blur: 28,
+                opacity: 0.18,
+                padding: const EdgeInsets.all(22),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(
+                      children: [
+                        Icon(Icons.key_rounded, color: Color(0xFF38BDF8), size: 22),
+                        SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            "Lưu mật khẩu & Face ID",
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      "Đặt mật khẩu cho $_userEmail để app ghi nhớ tài khoản Gmail + mật khẩu và mở khóa nhanh bằng Face ID cho những lần sau.",
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.72),
+                        fontSize: 13,
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    LiquidGlassTextField(
+                      controller: passCtrl,
+                      hintText: "Mật khẩu mới (>= 6 ký tự)",
+                      prefixIcon: Icons.lock_outline_rounded,
+                      obscureText: obscure,
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          obscure ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                          color: Colors.white60,
+                          size: 20,
+                        ),
+                        onPressed: () => setDialogState(() => obscure = !obscure),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.face_retouching_natural_rounded,
+                            color: Color(0xFF7DD3FC),
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          const Expanded(
+                            child: Text(
+                              "Bật đăng nhập bằng Face ID",
+                              style: TextStyle(color: Colors.white, fontSize: 13.5),
+                            ),
+                          ),
+                          Transform.scale(
+                            scale: 0.82,
+                            child: CupertinoSwitch(
+                              value: enableFaceId,
+                              activeTrackColor: const Color(0xFF38BDF8),
+                              onChanged: (v) => setDialogState(() => enableFaceId = v),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: LiquidGlassButton(
+                            borderRadius: 16,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            opacity: 0.10,
+                            onTap: () async {
+                              final prefs = await SharedPreferences.getInstance();
+                              await prefs.setBool('needs_password', false);
+                              if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                            },
+                            child: const Text("Để sau", style: TextStyle(color: Colors.white70)),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: LiquidGlassButton(
+                            borderRadius: 16,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            tint: const Color(0xFF38BDF8),
+                            opacity: 0.34,
+                            isLoading: saving,
+                            onTap: () async {
+                              final pw = passCtrl.text.trim();
+                              if (pw.length < 6) {
+                                showLiquidGlassSnackBar(
+                                  context,
+                                  "Mật khẩu cần tối thiểu 6 ký tự",
+                                  isError: true,
+                                );
+                                return;
+                              }
+                              setDialogState(() => saving = true);
+                              final res = await AuthService.setPassword(
+                                _userEmail,
+                                pw,
+                                enableBiometric: enableFaceId,
+                              );
+                              if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                              if (mounted) {
+                                showLiquidGlassSnackBar(
+                                  context,
+                                  res['message'] ?? '',
+                                  isSuccess: res['success'] == true,
+                                  isError: res['success'] != true,
+                                );
+                              }
+                            },
+                            child: const Text(
+                              "Lưu lại",
+                              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _initTts() async {
     try {
-      // Kiểm tra xem ngôn ngữ tiếng Việt có sẵn trên máy không
-      var isAvailable = await _flutterTts.isLanguageAvailable("vi-VN");
-      if (isAvailable) {
+      if (await _flutterTts.isLanguageAvailable("vi-VN")) {
         await _flutterTts.setLanguage("vi-VN");
         await _flutterTts.setSpeechRate(0.5);
-        await _flutterTts.setVolume(1.0);
-        await _flutterTts.setPitch(1.0);
-        debugPrint("TTS: Tiếng Việt đã sẵn sàng");
-      } else {
-        debugPrint("TTS Error: Máy bạn chưa cài đặt gói Tiếng Việt");
       }
-    } catch (e) {
-      debugPrint("TTS Init Error: $e");
-    }
+    } catch (_) {}
   }
 
-  // Khởi tạo Speech Engine
   Future<void> _initSpeech() async {
     try {
       _speechInitialized = await _speech.initialize(
-        debugLogging: false, 
+        debugLogging: false,
         onStatus: (val) {
           if (val == 'done' || val == 'notListening') {
             if (mounted) setState(() => _isListening = false);
@@ -118,92 +345,47 @@ class _DashboardScreenState extends State<DashboardScreen> {
             }
           }
         },
-        onError: (val) {
+        onError: (_) {
           if (mounted) setState(() => _isListening = false);
         },
       );
-
       if (_speechInitialized) {
-        var locales = await _speech.locales();
+        final locales = await _speech.locales();
         try {
           final viLocale = locales.firstWhere(
             (l) => l.localeId == 'vi_VN' || l.localeId == 'vi-VN',
             orElse: () => locales.firstWhere(
               (l) => l.localeId.toLowerCase().contains('vi'),
-              orElse: () => locales.first
+              orElse: () => locales.first,
             ),
           );
           _targetLocaleId = viLocale.localeId.replaceAll('_', '-');
-        } catch (e) {
-          _targetLocaleId = "vi-VN"; 
+        } catch (_) {
+          _targetLocaleId = "vi-VN";
         }
-        debugPrint("STT Ready - Using Locale: $_targetLocaleId");
       }
-    } catch (e) {
-      debugPrint("STT Init Exception: $e");
-    }
+    } catch (_) {}
   }
 
   void _listen() async {
     if (!_isListening) {
-      // Nếu chưa khởi tạo thành công hoặc bị mất quyền, thử khởi tạo lại
-      if (!_speechInitialized) {
-        await _initSpeech();
-      }
-
+      if (!_speechInitialized) await _initSpeech();
       if (_speechInitialized) {
-        // Kiểm tra lại nếu thiết bị có tiếng Việt (dành cho logic hiển thị thông báo)
-        var locales = await _speech.locales();
-        bool hasVietnamese = locales.any((l) => l.localeId.toLowerCase().contains('vi'));
-
-        if (!hasVietnamese) {
-          if (mounted) {
-            showDialog(
-              context: context,
-              builder: (context) => AlertDialog(
-                backgroundColor: Colors.grey[900],
-                title: const Row(children: [
-                   Icon(Icons.mic_off, color: Colors.orange),
-                   SizedBox(width: 8),
-                   Text("Thiếu gói Tiếng Việt", style: TextStyle(color: Colors.white, fontSize: 16)),
-                ]),
-                content: const Text(
-                  "Thiết bị của bạn chưa cài gói nhận dạng giọng nói Tiếng Việt.\n\n"
-                  "Hãy kiểm tra cài đặt Google Speech Services.",
-                  style: TextStyle(color: Colors.white70, fontSize: 13),
-                ),
-                actions: [
-                  TextButton(onPressed: () => Navigator.pop(context), child: const Text("Đã hiểu")),
-                ],
-              ),
-            );
-          }
-          return;
-        }
-
         setState(() {
           _isListening = true;
           _spokenText = "";
           _aiReply = "";
         });
-
-        debugPrint("STT Listening with Locale: $_targetLocaleId");
-
-        // Bắt đầu lắng nghe với cấu hình ổn định nhất
         await _speech.listen(
           onResult: (val) {
-            if (mounted) {
-              setState(() {
-                _spokenText = val.recognizedWords;
-              });
-            }
+            if (mounted) setState(() => _spokenText = val.recognizedWords);
           },
           localeId: _targetLocaleId,
-          onDevice: false, 
-          listenMode: stt.ListenMode.dictation, 
+          onDevice: false,
+          listenMode: stt.ListenMode.dictation,
           pauseFor: const Duration(seconds: 5),
           listenFor: const Duration(seconds: 30),
-          partialResults: true, 
+          partialResults: true,
           cancelOnError: true,
         );
       }
@@ -217,171 +399,324 @@ class _DashboardScreenState extends State<DashboardScreen> {
     setState(() {
       _isProcessingAI = true;
       _aiReply = "Đang xử lý...";
-      _spokenText = text; // Hiển thị text người dùng đã gõ hoặc nói
+      _spokenText = text;
     });
-    
-    // Gửi Voice text lên Backend AI
-    var result = await ApiService.sendVoiceCommand(text);
-    
+    final result = await ApiService.sendVoiceCommand(text);
+    if (!mounted) return;
     if (result != null && result.containsKey('reply')) {
       setState(() {
         _aiReply = result['reply'];
         _isProcessingAI = false;
-        _spokenText = ""; // Reset text sau khi xong
+        _spokenText = "";
       });
-      
-      // Dừng bất kỳ giọng nói nào đang phát trước khi nói câu mới
-      await _flutterTts.stop();
-      await _flutterTts.speak(result['reply']);
+      try {
+        await _flutterTts.stop();
+        await _flutterTts.speak(result['reply']);
+      } catch (_) {}
     } else {
       setState(() {
-      
         _aiReply = "Xin lỗi, tổng đài AI đang bận.";
         _isProcessingAI = false;
       });
-      await _flutterTts.speak("Xin lỗi, tổng đài AI đang bận.");
     }
   }
-  
-  // Tính năng ẩn (Gõ chữ) dự phòng cho máy ảo bị hỏng Micro
+
   void _showTextCommandDialog() {
-    TextEditingController _textController = TextEditingController();
-    showDialog(
+    final textController = TextEditingController();
+    showGeneralDialog(
       context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: const Text("Gõ lệnh giả giọng nói"),
-          content: TextField(
-            controller: _textController,
-            decoration: const InputDecoration(hintText: "Ví dụ: bật đèn phòng ngủ"),
-            autofocus: true,
-            onSubmitted: (text) {
-              Navigator.pop(context);
-              if (text.isNotEmpty) _processVoiceCommand(text);
-            },
+      barrierDismissible: true,
+      barrierLabel: 'AIChat',
+      barrierColor: Colors.black54,
+      transitionDuration: const Duration(milliseconds: 240),
+      transitionBuilder: (_, anim, __, child) {
+        final curved = CurvedAnimation(parent: anim, curve: Curves.easeOutBack);
+        return FadeTransition(
+          opacity: anim,
+          child: ScaleTransition(
+            scale: Tween(begin: 0.92, end: 1.0).animate(curved),
+            child: child,
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text("Hủy"),
-            ),
-            ElevatedButton(
-              onPressed: () {
-                Navigator.pop(context);
-                if (_textController.text.isNotEmpty) {
-                  _processVoiceCommand(_textController.text);
-                }
-              },
-              child: const Text("Gửi đi"),
-            ),
-          ],
         );
       },
+      pageBuilder: (ctx, _, __) => Center(
+        child: Material(
+          color: Colors.transparent,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: LiquidGlassBox(
+              borderRadius: 28,
+              blur: 28,
+              opacity: 0.18,
+              padding: const EdgeInsets.all(22),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Row(
+                    children: [
+                      Icon(Icons.auto_awesome_rounded, color: Color(0xFF38BDF8), size: 22),
+                      SizedBox(width: 10),
+                      Text(
+                        "Trợ lý AI SmartHome",
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  LiquidGlassTextField(
+                    controller: textController,
+                    hintText: "Ví dụ: bật đèn phòng ngủ",
+                    prefixIcon: Icons.chat_bubble_outline_rounded,
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: LiquidGlassButton(
+                          borderRadius: 16,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          opacity: 0.10,
+                          onTap: () => Navigator.pop(ctx),
+                          child: const Text("Hủy", style: TextStyle(color: Colors.white70)),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: LiquidGlassButton(
+                          borderRadius: 16,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          tint: const Color(0xFF38BDF8),
+                          opacity: 0.34,
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            if (textController.text.trim().isNotEmpty) {
+                              _processVoiceCommand(textController.text.trim());
+                            }
+                          },
+                          child: const Text(
+                            "Gửi lệnh",
+                            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
-  // ---------------------------------
 
   @override
   Widget build(BuildContext context) {
     final themeColors = AppThemeColors(_isDarkMode);
-
-    final List<Widget> screens = [
-      _HomeTab(lang: _currentLang, tr: tr, theme: themeColors, userName: _userName),      
-      AutomationTab(lang: _currentLang, tr: tr, theme: themeColors), 
-      _AnalyticsTab(lang: _currentLang, tr: tr, theme: themeColors), 
-      _SettingsTab(lang: _currentLang, tr: tr, theme: themeColors, onLanguageChanged: _changeLanguage, isDarkMode: _isDarkMode, onThemeChanged: _toggleTheme, userName: _userName, userEmail: _userEmail),  
+    final screens = [
+      _HomeTab(
+        lang: _currentLang,
+        tr: tr,
+        theme: themeColors,
+        userName: _userName,
+        userAvatar: _userAvatar,
+      ),
+      AutomationTab(lang: _currentLang, tr: tr, theme: themeColors),
+      _AnalyticsTab(lang: _currentLang, tr: tr, theme: themeColors),
+      _SettingsTab(
+        lang: _currentLang,
+        tr: tr,
+        theme: themeColors,
+        onLanguageChanged: _changeLanguage,
+        isDarkMode: _isDarkMode,
+        onThemeChanged: _toggleTheme,
+        userName: _userName,
+        userEmail: _userEmail,
+        userAvatar: _userAvatar,
+        onSetPasswordTap: _showSetPasswordDialog,
+      ),
     ];
 
     return Scaffold(
-      backgroundColor: themeColors.background,
-      body: SafeArea(child: IndexedStack(index: _selectedIndex, children: screens)),
-      bottomNavigationBar: BottomNavigationBar(
-        backgroundColor: themeColors.surface,
-        selectedItemColor: themeColors.primary,
-        unselectedItemColor: Colors.grey,
-        currentIndex: _selectedIndex,
-        type: BottomNavigationBarType.fixed,
-        showUnselectedLabels: true,
-        onTap: (index) => setState(() => _selectedIndex = index),
-        items: [
-          BottomNavigationBarItem(icon: const Icon(Icons.home), label: tr('nav_home')),
-          BottomNavigationBarItem(icon: const Icon(Icons.smart_toy), label: tr('nav_auto')),
-          BottomNavigationBarItem(icon: const Icon(Icons.bar_chart), label: tr('nav_analytics')),
-          BottomNavigationBarItem(icon: const Icon(Icons.settings), label: tr('nav_settings')),
-        ],
+      backgroundColor: const Color(0xFF070B14),
+      extendBody: true,
+      body: LiquidMeshBackground(
+        isDark: _isDarkMode,
+        child: SafeArea(
+          bottom: false,
+          child: IndexedStack(index: _selectedIndex, children: screens),
+        ),
       ),
-      floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
-      floatingActionButton: _selectedIndex == 0 ? FloatingActionButton(
-        heroTag: "ai_mic_btn", // Tránh lỗi crash Hero tag duplicate
-        onPressed: _showTextCommandDialog, // Ấn 1 lần để gõ chữ thay vì nói
-        backgroundColor: Colors.transparent,
-        elevation: _isListening ? 15 : 5,
-        child: GestureDetector(
-          onLongPress: _listen,
-          onLongPressUp: () {
-              if (_isListening) {
-                  _speech.stop();
-                  setState(() => _isListening = false);
-              }
-          },
-          child: Container(
-            width: 65, height: 65,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: LinearGradient(
-                colors: _isListening || _isProcessingAI 
-                    ? [Colors.purple, Colors.pink] 
-                    : [themeColors.primary, Colors.lightBlue]
+      bottomNavigationBar: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        child: Stack(
+          alignment: Alignment.center,
+          clipBehavior: Clip.none,
+          children: [
+            LiquidGlassBox(
+              borderRadius: 30,
+              blur: 28,
+              opacity: 0.14,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  _buildNavItem(0, Icons.home_rounded, tr('nav_home')),
+                  _buildNavItem(1, Icons.auto_mode_rounded, tr('nav_auto')),
+                  const SizedBox(width: 56),
+                  _buildNavItem(2, Icons.bar_chart_rounded, tr('nav_analytics')),
+                  _buildNavItem(3, Icons.settings_rounded, tr('nav_settings')),
+                ],
               ),
             ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(_isProcessingAI ? Icons.hourglass_top : Icons.mic, color: Colors.white, size: 28),
-                if (_isListening) const Text("Nói", style: TextStyle(color: Colors.white, fontSize: 8)),
-              ],
+            Positioned(
+              top: -18,
+              child: GestureDetector(
+                onTap: _showTextCommandDialog,
+                onLongPress: _listen,
+                onLongPressUp: () {
+                  if (_isListening) {
+                    _speech.stop();
+                    setState(() => _isListening = false);
+                  }
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 240),
+                  width: 60,
+                  height: 60,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: LinearGradient(
+                      colors: _isListening || _isProcessingAI
+                          ? [const Color(0xFFA855F7), const Color(0xFFEC4899)]
+                          : [const Color(0xFF38BDF8), const Color(0xFF6366F1)],
+                    ),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.45),
+                      width: 1.5,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: (_isListening || _isProcessingAI
+                                ? const Color(0xFFEC4899)
+                                : const Color(0xFF38BDF8))
+                            .withValues(alpha: 0.55),
+                        blurRadius: 22,
+                      ),
+                    ],
+                  ),
+                  child: Icon(
+                    _isProcessingAI ? Icons.hourglass_top_rounded : Icons.mic_rounded,
+                    color: Colors.white,
+                    size: 28,
+                  ),
+                ),
+              ),
             ),
-          ),
+          ],
         ),
-      ) : null,
-      bottomSheet: _aiReply.isNotEmpty || _spokenText.isNotEmpty ? Container(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
+      ),
+      bottomSheet: _aiReply.isNotEmpty || _spokenText.isNotEmpty
+          ? Container(
+              color: Colors.transparent,
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 94),
+              child: LiquidGlassBox(
+                borderRadius: 24,
+                blur: 26,
+                opacity: 0.18,
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (_spokenText.isNotEmpty)
+                      Text(
+                        "Bạn: \"$_spokenText\"",
+                        style: GoogleFonts.outfit(
+                          color: Colors.white70,
+                          fontStyle: FontStyle.italic,
+                        ),
+                      ),
+                    if (_aiReply.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(
+                          "Nhà: $_aiReply",
+                          style: GoogleFonts.outfit(
+                            color: const Color(0xFF7DD3FC),
+                            fontWeight: FontWeight.bold,
+                            fontSize: 15.5,
+                          ),
+                        ),
+                      ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: () => setState(() {
+                          _aiReply = "";
+                          _spokenText = "";
+                        }),
+                        child: const Text("Đóng", style: TextStyle(color: Colors.white70)),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : null,
+    );
+  }
+
+  Widget _buildNavItem(int index, IconData icon, String label) {
+    final active = _selectedIndex == index;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => setState(() => _selectedIndex = index),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
-          color: themeColors.surface,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-          boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 10, offset: Offset(0, -5))]
+          borderRadius: BorderRadius.circular(18),
+          color: active ? const Color(0xFF38BDF8).withValues(alpha: 0.22) : Colors.transparent,
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (_spokenText.isNotEmpty)
-              Text("Bạn: \"$_spokenText\"", style: GoogleFonts.outfit(color: themeColors.textSub, fontStyle: FontStyle.italic)),
-            if (_aiReply.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text("Nhà: $_aiReply", style: GoogleFonts.outfit(color: themeColors.primary, fontWeight: FontWeight.bold, fontSize: 16)),
+            Icon(icon, size: 22, color: active ? const Color(0xFF38BDF8) : Colors.white60),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                color: active ? Colors.white : Colors.white54,
               ),
-            const SizedBox(height: 10),
-            Align(
-               alignment: Alignment.centerRight,
-               child: TextButton(onPressed: () => setState(() { _aiReply = ""; _spokenText = ""; }), child: const Text("Đóng"))
-            )
+            ),
           ],
         ),
-      ) : null,
+      ),
     );
   }
 }
 
-// --- TAB 1: HOME ---
 class _HomeTab extends StatefulWidget {
   final String lang;
   final Function(String) tr;
   final AppThemeColors theme;
   final String userName;
-  const _HomeTab({required this.lang, required this.tr, required this.theme, required this.userName});
-
+  final String userAvatar;
+  const _HomeTab({
+    required this.lang,
+    required this.tr,
+    required this.theme,
+    required this.userName,
+    required this.userAvatar,
+  });
   @override
   State<_HomeTab> createState() => _HomeTabState();
 }
@@ -391,24 +726,18 @@ class _HomeTabState extends State<_HomeTab> {
   String currentTemp = "--";
   String currentHum = "--";
   StreamSubscription? _wsSubscription;
-
-  // 🔥 DYNAMIC: Danh sách thiết bị lấy từ MongoDB, không hardcode nữa!
-  List<Map<String, dynamic>> devices = [];
+  List<JsonMap> devices = [];
 
   @override
   void initState() {
     super.initState();
-    _requestNotificationPermission();
+    try {
+      AwesomeNotifications().isNotificationAllowed().then((ok) {
+        if (!ok) AwesomeNotifications().requestPermissionToSendNotifications();
+      });
+    } catch (_) {}
     _loadAllDevices();
     _connectWebSocket();
-  }
-
-  void _requestNotificationPermission() {
-    AwesomeNotifications().isNotificationAllowed().then((isAllowed) {
-      if (!isAllowed) {
-        AwesomeNotifications().requestPermissionToSendNotifications();
-      }
-    });
   }
 
   void _connectWebSocket() {
@@ -416,63 +745,51 @@ class _HomeTabState extends State<_HomeTab> {
     ws.connect();
     _wsSubscription = ws.stream.listen((payload) {
       if (!mounted) return;
-      final String event = payload['event'] ?? payload['type'] ?? 'unknown';
+      final event = payload['event'] ?? payload['type'] ?? 'unknown';
       final data = payload['data'] ?? payload;
-      
+
       if (event == 'sensor') {
         setState(() {
           currentTemp = data['temperature']?.toString() ?? currentTemp;
           currentHum = data['humidity']?.toString() ?? currentHum;
         });
       } else if (event == 'device_update') {
-        final deviceId = data['device_id'] as String?;
-        final status = data['status'] as bool? ?? false;
-        final idx = devices.indexWhere((d) => d['device_id'] == deviceId);
-        if (idx != -1) setState(() => devices[idx]['status'] = status);
-      } else if (event == 'ai_alert') {
-        final message = data['message'] as String? ?? "AI Alert";
-        final deviceId = data['device_id'] as String?;
-        final status = data['status'] as bool? ?? true;
-        final alertType = data['alert_type'] as String? ?? "info";
-
-        if (deviceId != null && deviceId != "none") {
-            final idx = devices.indexWhere((d) => d['device_id'] == deviceId);
-            if (idx != -1) setState(() => devices[idx]['status'] = status);
-        }
-
-        if (alertType == "security") {
-            AwesomeNotifications().createNotification(
-              content: NotificationContent(
-                id: 100,
-                channelKey: 'alerts_channel',
-                actionType: ActionType.Default,
-                title: '🚨 KHẨN CẤP: AI An Ninh',
-                body: message,
-              )
-            );
-        } else {
-            _showAITalkDialog(message);
+        final idx = devices.indexWhere((d) => d['device_id'] == data['device_id']);
+        if (idx != -1) {
+          setState(() => devices[idx]['status'] = data['status'] as bool? ?? false);
         }
       } else if (event == 'device_added') {
-        final deviceId = data['device_id'] as String?;
-        if (deviceId != null && !devices.any((d) => d['device_id'] == deviceId)) {
-          setState(() => devices.add(Map<String, dynamic>.from(data)));
+        final id = data['device_id'] as String?;
+        if (id != null && !devices.any((d) => d['device_id'] == id)) {
+          setState(() => devices.add(JsonMap.from(data)));
+        }
+      } else if (event == 'device_updated') {
+        final idx = devices.indexWhere((d) => d['device_id'] == data['device_id']);
+        if (idx != -1) {
+          setState(() => devices[idx].addAll(JsonMap.from(data)));
         }
       } else if (event == 'device_deleted') {
         setState(() => devices.removeWhere((d) => d['device_id'] == data['device_id']));
-      } else if (event == 'device_updated') {
-        final deviceId = data['device_id'] as String?;
-        final idx = devices.indexWhere((d) => d['device_id'] == deviceId);
-        if (idx != -1) {
-          setState(() {
-            devices[idx]['name'] = data['name'] ?? devices[idx]['name'];
-            devices[idx]['room'] = data['room'] ?? devices[idx]['room'];
-            devices[idx]['type'] = data['type'] ?? devices[idx]['type'];
-            devices[idx]['is_inverted'] = data['is_inverted'] ?? devices[idx]['is_inverted'];
-          });
+      } else if (event == 'ai_alert') {
+        final msg = payload['message']?.toString() ?? "Thông báo từ AI SmartHome";
+        final alertType = payload['alert_type']?.toString() ?? 'info';
+        if (alertType == 'security') {
+          try {
+            AwesomeNotifications().createNotification(
+              content: NotificationContent(
+                id: DateTime.now().millisecondsSinceEpoch.remainder(100000),
+                channelKey: 'alerts_channel',
+                title: 'Cảnh báo an ninh AI',
+                body: msg,
+              ),
+            );
+          } catch (_) {}
+          showLiquidGlassSnackBar(context, msg, isError: true);
+        } else {
+          showLiquidGlassSnackBar(context, msg);
         }
       } else if (event == 'init') {
-        final sensor = data['sensor'] as Map<String, dynamic>?;
+        final sensor = data['sensor'] as JsonMap?;
         if (sensor != null) {
           currentTemp = sensor['temperature']?.toString() ?? currentTemp;
           currentHum = sensor['humidity']?.toString() ?? currentHum;
@@ -480,25 +797,12 @@ class _HomeTabState extends State<_HomeTab> {
         final devList = data['devices'] as List<dynamic>?;
         if (devList != null) {
           setState(() {
-            devices = devList.map((d) => Map<String, dynamic>.from(d as Map)).toList();
+            devices = devList.map((d) => JsonMap.from(d as Map)).toList();
             isLoading = false;
           });
         }
       }
     });
-  }
-
-  void _showAITalkDialog(String message) {
-    if (!mounted) return;
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: widget.theme.surface,
-        title: Row(children: [const Icon(Icons.smart_toy, color: Colors.blue), const SizedBox(width: 8), Text("Trợ lý AI", style: TextStyle(color: widget.theme.textMain))]),
-        content: Text(message, style: TextStyle(color: widget.theme.textSub)),
-        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text("Đã hiểu"))]
-      )
-    );
   }
 
   @override
@@ -507,9 +811,9 @@ class _HomeTabState extends State<_HomeTab> {
     super.dispose();
   }
 
-  void _loadAllDevices() async {
-    var allDevices = await ApiService.getAllDevices();
-    var sensorData = await ApiService.getSensorData();
+  Future<void> _loadAllDevices() async {
+    final allDevices = await ApiService.getAllDevices();
+    final sensorData = await ApiService.getSensorData();
     if (mounted) {
       setState(() {
         devices = allDevices;
@@ -522,197 +826,223 @@ class _HomeTabState extends State<_HomeTab> {
     }
   }
 
-  void _toggleDevice(String deviceId, bool newState) async {
+  Future<void> _toggleDevice(String deviceId, bool newState) async {
     final idx = devices.indexWhere((d) => d['device_id'] == deviceId);
     if (idx == -1) return;
-    
-    // Kiểm tra firmware trước khi điều khiển
-    final hasFw = devices[idx]['has_firmware'] as bool? ?? true;
-    if (!hasFw) {
-      _showAITalkDialog("Ôi bạn ơi! Thiết bị này được thêm trên App cho vui vậy thôi chứ chưa có code phần cứng (Firmware) trên ESP32 đâu. Nhớ nạp code cho nó nhé! 😉");
-      return; 
-    }
-
     setState(() => devices[idx]['status'] = newState);
-    bool success = await ApiService.toggleDevice(deviceId, newState);
-    if (!success && mounted) {
+    if (!await ApiService.toggleDevice(deviceId, newState) && mounted) {
       setState(() => devices[idx]['status'] = !newState);
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Lỗi! Không bật tắt được.")));
+      showLiquidGlassSnackBar(context, "Không thể gửi lệnh điều khiển!", isError: true);
     }
   }
 
-  // Map type → icon
-  IconData _getIcon(String? type) {
-    switch (type) {
-      case 'light': return Icons.lightbulb;
-      case 'fan': return Icons.mode_fan_off;
-      case 'ac': return Icons.ac_unit;
-      case 'door': return Icons.lock;
-      case 'curtain': return Icons.curtains;
-      case 'sensor': return Icons.sensors;
-      case 'tv': return Icons.tv;
-      default: return Icons.devices;
-    }
-  }
+  IconData _getIcon(String? type) => switch (type) {
+        'light' || 'led' => Icons.lightbulb_rounded,
+        'fan' => Icons.mode_fan_off_rounded,
+        'ac' => Icons.ac_unit_rounded,
+        'door' => Icons.lock_rounded,
+        _ => Icons.devices_rounded,
+      };
 
-  // Map type → color
-  Color _getColor(String? type) {
-    switch (type) {
-      case 'light': return Colors.orange;
-      case 'fan': return Colors.lightGreen;
-      case 'ac': return Colors.blue;
-      case 'door': return Colors.cyan;
-      case 'curtain': return Colors.purple;
-      case 'tv': return Colors.red;
-      default: return Colors.grey;
-    }
-  }
+  Color _getColor(String? type) => switch (type) {
+        'light' || 'led' => const Color(0xFFFBBF24),
+        'fan' => const Color(0xFF34D399),
+        'ac' => const Color(0xFF38BDF8),
+        'door' => const Color(0xFF818CF8),
+        _ => const Color(0xFF38BDF8),
+      };
 
-  void _showCameraStream() async {
-    // Hiển thị dialog loading trước
-    showDialog(
+  Future<void> _showCameraStream() async {
+    final camData = await ApiService.getCameraStatus();
+    if (!mounted) return;
+    if (camData == null || camData['success'] != true) {
+      showLiquidGlassSnackBar(context, "ESP32-CAM hiện đang Offline", isError: true);
+      return;
+    }
+    bool flashOn = false;
+    showGeneralDialog(
       context: context,
-      barrierDismissible: false,
-      builder: (context) => Dialog(
-        backgroundColor: widget.theme.surface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        child: Container(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const CircularProgressIndicator(color: Colors.cyanAccent),
-              const SizedBox(height: 16),
-              Text("Đang tìm Camera...", style: TextStyle(color: widget.theme.textMain)),
-            ],
+      barrierDismissible: true,
+      barrierLabel: 'CameraStream',
+      barrierColor: Colors.black54,
+      transitionDuration: const Duration(milliseconds: 240),
+      pageBuilder: (dialogCtx, _, __) => StatefulBuilder(
+        builder: (ctx, setCamState) => Center(
+          child: Material(
+            color: Colors.transparent,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: LiquidGlassBox(
+                borderRadius: 28,
+                blur: 28,
+                opacity: 0.18,
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              width: 8,
+                              height: 8,
+                              decoration: const BoxDecoration(
+                                color: Color(0xFFFB7185),
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            const Text(
+                              "ESP32-CAM Live",
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 16,
+                              ),
+                            ),
+                          ],
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.pop(dialogCtx),
+                          icon: const Icon(Icons.close_rounded, color: Colors.white70),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(20),
+                      child: SizedBox(
+                        height: 220,
+                        width: double.infinity,
+                        child: Mjpeg(
+                          isLive: true,
+                          stream: camData['url'],
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    LiquidGlassButton(
+                      borderRadius: 16,
+                      tint: flashOn ? const Color(0xFFFBBF24) : Colors.white,
+                      opacity: flashOn ? 0.30 : 0.14,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      onTap: () async {
+                        final next = !flashOn;
+                        final ok = await ApiService.controlCameraFlash(next);
+                        if (ok) setCamState(() => flashOn = next);
+                      },
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            flashOn ? Icons.flash_on_rounded : Icons.flash_off_rounded,
+                            color: flashOn ? const Color(0xFFFBBF24) : Colors.white70,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            flashOn ? "Tắt đèn Flash" : "Bật đèn Flash",
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
         ),
       ),
     );
+  }
 
-    // Gọi API lấy IP Camera động
-    final camData = await ApiService.getCameraStatus();
-    if (!mounted) return;
-    Navigator.pop(context); // Đóng loading
+  void _showDeviceActions(JsonMap device) {
+    final id = device['device_id'] as String? ?? '';
+    final name = device['name'] as String? ?? id;
+    final room = device['room'] as String? ?? 'Phòng Khách';
 
-    if (camData == null || camData['success'] != true) {
-      // Không tìm thấy Camera
-      showDialog(
-        context: context,
-        builder: (context) => AlertDialog(
-          backgroundColor: widget.theme.surface,
-          title: Row(children: [
-            const Icon(Icons.videocam_off, color: Colors.redAccent),
-            const SizedBox(width: 8),
-            Text("Camera Offline", style: TextStyle(color: widget.theme.textMain)),
-          ]),
-          content: Text(
-            "Chưa tìm thấy ESP32-CAM nào!\n\n"
-            "Hãy chắc chắn:\n"
-            "• ESP32-CAM đã được nạp firmware NexHome\n"
-            "• Đã kết nối cùng mạng WiFi\n"
-            "• MQTT broker đang hoạt động",
-            style: TextStyle(color: widget.theme.textSub),
-          ),
-          actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text("Đã hiểu"))],
-        ),
-      );
-      return;
-    }
-
-    final String streamUrl = camData['url'];
-    final String camIp = camData['ip'];
-    bool flashOn = false;
-
-    // Hiển thị Camera Stream
-    showDialog(
+    showModalBottomSheet(
       context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => Dialog(
-          backgroundColor: widget.theme.surface,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          child: Container(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // Header
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Row(children: [
-                      const Icon(Icons.videocam, color: Colors.cyanAccent),
-                      const SizedBox(width: 8),
-                      Text("Camera An Ninh", style: TextStyle(color: widget.theme.textMain, fontSize: 18, fontWeight: FontWeight.bold)),
-                    ]),
-                    IconButton(
-                      icon: Icon(Icons.close, color: widget.theme.textSub),
-                      onPressed: () => Navigator.pop(context),
-                    )
-                  ],
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+        child: LiquidGlassBox(
+          borderRadius: 28,
+          blur: 28,
+          opacity: 0.18,
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                name,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
                 ),
-                const SizedBox(height: 8),
-                // IP Badge
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: Colors.green.withOpacity(0.2),
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    Container(width: 8, height: 8, decoration: const BoxDecoration(color: Colors.greenAccent, shape: BoxShape.circle)),
-                    const SizedBox(width: 6),
-                    Text("LIVE • $camIp", style: const TextStyle(color: Colors.greenAccent, fontSize: 12, fontWeight: FontWeight.bold)),
-                  ]),
-                ),
-                const SizedBox(height: 12),
-                // Video Stream
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: Container(
-                    width: double.infinity,
-                    height: 220,
-                    decoration: BoxDecoration(
-                      color: Colors.black,
-                      border: Border.all(color: Colors.cyanAccent.withOpacity(0.5)),
-                      borderRadius: BorderRadius.circular(12),
+              ),
+              Text(
+                "$room • $id",
+                style: TextStyle(color: Colors.white.withValues(alpha: 0.60), fontSize: 12.5),
+              ),
+              const SizedBox(height: 16),
+              LiquidGlassButton(
+                borderRadius: 16,
+                opacity: 0.16,
+                tint: const Color(0xFF38BDF8),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  Navigator.push(
+                    context,
+                    CupertinoPageRoute(
+                      builder: (_) => ShareDeviceScreen(deviceName: name, roomName: room),
                     ),
-                    child: Mjpeg(
-                      isLive: true,
-                      stream: streamUrl,
-                      fit: BoxFit.cover,
-                      error: (context, error, stack) => const Center(
-                        child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                          Icon(Icons.signal_wifi_off, color: Colors.redAccent, size: 48),
-                          SizedBox(height: 8),
-                          Text("Mất kết nối Camera", style: TextStyle(color: Colors.redAccent)),
-                        ]),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                // Flash Control Button
-                Row(
+                  );
+                },
+                child: const Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    ElevatedButton.icon(
-                      onPressed: () async {
-                        setDialogState(() => flashOn = !flashOn);
-                        await ApiService.controlCameraFlash(flashOn);
-                      },
-                      icon: Icon(flashOn ? Icons.flash_on : Icons.flash_off, color: flashOn ? Colors.yellow : Colors.white70),
-                      label: Text(flashOn ? "Flash: BẬT" : "Flash: TẮT", style: TextStyle(color: flashOn ? Colors.yellow : Colors.white70)),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: flashOn ? Colors.amber.withOpacity(0.3) : Colors.grey.withOpacity(0.3),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(30)),
-                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                      ),
-                    ),
+                    Icon(Icons.share_rounded, color: Colors.white, size: 19),
+                    SizedBox(width: 8),
+                    Text("Chia sẻ thiết bị", style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
                   ],
                 ),
-              ],
-            ),
+              ),
+              const SizedBox(height: 10),
+              LiquidGlassButton(
+                borderRadius: 16,
+                opacity: 0.22,
+                tint: const Color(0xFFFB7185),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final ok = await ApiService.deleteDevice(id);
+                  if (!mounted) return;
+                  if (ok) {
+                    setState(() => devices.removeWhere((d) => d['device_id'] == id));
+                    showLiquidGlassSnackBar(context, "Đã xóa $name", isSuccess: true);
+                  } else {
+                    showLiquidGlassSnackBar(context, "Không thể xóa thiết bị", isError: true);
+                  }
+                },
+                child: const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.delete_outline_rounded, color: Color(0xFFFDA4AF), size: 19),
+                    SizedBox(width: 8),
+                    Text("Xóa thiết bị", style: TextStyle(color: Color(0xFFFDA4AF), fontWeight: FontWeight.w600)),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -720,518 +1050,633 @@ class _HomeTabState extends State<_HomeTab> {
   }
 
   void _showAddDeviceDialog() {
-    TextEditingController nameController = TextEditingController();
-    TextEditingController idController = TextEditingController();
-    String selectedRoom = "Phòng Khách";
+    final nameCtrl = TextEditingController();
+    final idCtrl = TextEditingController();
+    final roomCtrl = TextEditingController(text: "Phòng Khách");
     String selectedType = "light";
-    int? selectedPin;
-    List<Map<String, dynamic>> availablePins = [];
-    bool isLoadingPins = true;
-    
-    bool isInverted = false;
-    
-    final rooms = ["Phòng Khách", "Phòng Ngủ", "Nhà Bếp", "Sân Vườn", "Phòng Tắm", "Entrance"];
-    final types = {"light": "Đèn", "fan": "Quạt", "ac": "Điều Hòa", "door": "Cửa/Khóa", "curtain": "Rèm Cửa", "tv": "TV", "sensor": "Cảm Biến"};
+    bool saving = false;
 
     showModalBottomSheet(
       context: context,
-      backgroundColor: widget.theme.surface,
+      backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(32))),
-      builder: (context) => StatefulBuilder(
-        builder: (context, setSheetState) {
-          // Chỉ fetch 1 lần khi dialog mở
-          if (isLoadingPins && availablePins.isEmpty) {
-             ApiService.getAvailablePins().then((pins) {
-                if (context.mounted) {
-                  setSheetState(() {
-                    availablePins = pins;
-                    isLoadingPins = false;
-                    try {
-                      selectedPin = pins.firstWhere((p) => !p['is_used'])['pin'];
-                    } catch (_) {}
-                  });
-                }
-             });
-          }
-
-          return Padding(
-            padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom, left: 24, right: 24, top: 24),
-            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-               Center(child: Container(width: 40, height: 5, decoration: BoxDecoration(color: Colors.grey[600], borderRadius: BorderRadius.circular(10)))),
-               const SizedBox(height: 20),
-               Text(widget.tr('add_device'), style: TextStyle(color: widget.theme.textMain, fontSize: 20, fontWeight: FontWeight.bold)),
-               const SizedBox(height: 16),
-               TextField(
-                 controller: nameController,
-                 style: TextStyle(color: widget.theme.textMain),
-                 decoration: InputDecoration(hintText: "Tên thiết bị (VD: Đèn Phòng Ngủ)", hintStyle: TextStyle(color: widget.theme.textSub), filled: true, fillColor: widget.theme.background, border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none)),
-               ),
-               const SizedBox(height: 12),
-               TextField(
-                 controller: idController,
-                 style: TextStyle(color: widget.theme.textMain),
-                 decoration: InputDecoration(hintText: "Device ID (VD: led_3, ac_1)", hintStyle: TextStyle(color: widget.theme.textSub), filled: true, fillColor: widget.theme.background, border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none)),
-               ),
-               const SizedBox(height: 12),
-               // Dropdown chọn phòng
-               Container(
-                 padding: const EdgeInsets.symmetric(horizontal: 12),
-                 decoration: BoxDecoration(color: widget.theme.background, borderRadius: BorderRadius.circular(12)),
-                 child: DropdownButton<String>(
-                   value: selectedRoom, isExpanded: true, underline: const SizedBox(),
-                   dropdownColor: widget.theme.surface,
-                   style: TextStyle(color: widget.theme.textMain),
-                   items: rooms.map((r) => DropdownMenuItem(value: r, child: Text(r))).toList(),
-                   onChanged: (v) => setSheetState(() => selectedRoom = v!),
-                 ),
-               ),
-               const SizedBox(height: 12),
-               // Dropdown chọn loại
-               Container(
-                 padding: const EdgeInsets.symmetric(horizontal: 12),
-                 decoration: BoxDecoration(color: widget.theme.background, borderRadius: BorderRadius.circular(12)),
-                 child: DropdownButton<String>(
-                   value: selectedType, isExpanded: true, underline: const SizedBox(),
-                   dropdownColor: widget.theme.surface,
-                   style: TextStyle(color: widget.theme.textMain),
-                   items: types.entries.map((e) => DropdownMenuItem(value: e.key, child: Row(children: [Icon(_getIcon(e.key), color: _getColor(e.key), size: 20), const SizedBox(width: 8), Text(e.value)]))).toList(),
-                   onChanged: (v) => setSheetState(() => selectedType = v!),
-                 ),
-               ),
-               const SizedBox(height: 12),
-               // Dropdown chọn Chân phần cứng (GPIO)
-               isLoadingPins 
-                ? const Center(child: CircularProgressIndicator())
-                : Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  decoration: BoxDecoration(color: widget.theme.background, borderRadius: BorderRadius.circular(12), border: Border.all(color: widget.theme.primary.withOpacity(0.3))),
-                  child: DropdownButton<int>(
-                    value: selectedPin, isExpanded: true, underline: const SizedBox(),
-                    dropdownColor: widget.theme.surface,
-                    style: TextStyle(color: widget.theme.textMain),
-                    hint: Text("Chọn chân phần cứng (GPIO)", style: TextStyle(color: widget.theme.textSub, fontSize: 13)),
-                    items: availablePins.map((p) => DropdownMenuItem<int>(
-                      value: p['pin'], 
-                      enabled: !p['is_used'],
-                      child: Text("${p['label']} ${p['is_used'] ? '(Đang dùng)' : '(Trống)'}", style: TextStyle(color: p['is_used'] ? Colors.grey : widget.theme.textMain))
-                    )).toList(),
-                    onChanged: (v) => setSheetState(() => selectedPin = v),
-                  ),
-                ),
-               const SizedBox(height: 12),
-               // Switch chọn Active Low
-               SwitchListTile(
-                 title: Text("Mức thấp (Active Low)", style: TextStyle(color: widget.theme.textMain, fontSize: 14)),
-                 subtitle: Text("Bật khi xuất mức LOW (Relay/LED NodeMCU)", style: TextStyle(color: widget.theme.textSub, fontSize: 11)),
-                 value: isInverted,
-                 activeColor: widget.theme.primary,
-                 onChanged: (v) => setSheetState(() => isInverted = v),
-               ),
-               const SizedBox(height: 20),
-               SizedBox(width: double.infinity, child: ElevatedButton(
-                 style: ElevatedButton.styleFrom(backgroundColor: widget.theme.primary, padding: const EdgeInsets.symmetric(vertical: 16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
-                 onPressed: () async {
-                   if (nameController.text.isNotEmpty && idController.text.isNotEmpty) {
-                     final id = idController.text.trim();
-                     final name = nameController.text.trim();
-                     final messenger = ScaffoldMessenger.of(context);
-                     
-                     Navigator.pop(context);
-                     
-                     bool ok = await ApiService.createDevice({
-                       "device_id": id,
-                       "name": name,
-                       "type": selectedType,
-                       "room": selectedRoom,
-                       "gpio_pin": selectedPin,
-                       "is_inverted": isInverted,
-                     });
-                     
-                     if (ok) {
-                       _loadAllDevices();
-                       messenger.showSnackBar(SnackBar(content: Text("✅ Đã thêm: $name (Pin: $selectedPin)")));
-                     } else {
-                       messenger.showSnackBar(const SnackBar(content: Text("❌ Lỗi! Có thể ID hoặc Pin đã tồn tại.")));
-                     }
-                   }
-                 },
-                 child: Text(widget.tr('add_now'), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
-               )),
-               const SizedBox(height: 30),
-            ]),
-          );
-        },
-      ),
-    );
-  }
-
-  void _showEditDeviceDialog(Map<String, dynamic> device) {
-    TextEditingController nameController = TextEditingController(text: device['name'] ?? "");
-    String selectedRoom = device['room'] ?? "Phòng Khách";
-    String selectedType = device['type'] ?? "light";
-    String deviceId = device['device_id'];
-    bool isInverted = device['is_inverted'] ?? false;
-    
-    final rooms = ["Phòng Khách", "Phòng Ngủ", "Nhà Bếp", "Sân Vườn", "Phòng Tắm", "Entrance"];
-    final types = {"light": "Đèn", "fan": "Quạt", "ac": "Điều Hòa", "door": "Cửa/Khóa", "curtain": "Rèm Cửa", "tv": "TV", "sensor": "Cảm Biến"};
-
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: widget.theme.surface,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(32))),
-      builder: (context) => StatefulBuilder(
-        builder: (context, setSheetState) => Padding(
-          padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom, left: 24, right: 24, top: 24),
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-             Center(child: Container(width: 40, height: 5, decoration: BoxDecoration(color: Colors.grey[600], borderRadius: BorderRadius.circular(10)))),
-             const SizedBox(height: 20),
-             Text("Chỉnh sửa thiết bị", style: TextStyle(color: widget.theme.textMain, fontSize: 20, fontWeight: FontWeight.bold)),
-             const SizedBox(height: 8),
-             Text("ID: $deviceId", style: TextStyle(color: widget.theme.textSub, fontSize: 12)),
-             const SizedBox(height: 16),
-             TextField(
-               controller: nameController,
-               autofocus: true,
-               style: TextStyle(color: widget.theme.textMain),
-               decoration: InputDecoration(labelText: "Tên thiết bị", labelStyle: TextStyle(color: widget.theme.primary), filled: true, fillColor: widget.theme.background, border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none)),
-             ),
-             const SizedBox(height: 12),
-             Container(
-               padding: const EdgeInsets.symmetric(horizontal: 12),
-               decoration: BoxDecoration(color: widget.theme.background, borderRadius: BorderRadius.circular(12)),
-               child: DropdownButton<String>(
-                 value: selectedRoom, isExpanded: true, underline: const SizedBox(),
-                 dropdownColor: widget.theme.surface,
-                 style: TextStyle(color: widget.theme.textMain),
-                 items: rooms.map((r) => DropdownMenuItem(value: r, child: Text(r))).toList(),
-                 onChanged: (v) => setSheetState(() => selectedRoom = v!),
-               ),
-             ),
-             const SizedBox(height: 12),
-             Container(
-               padding: const EdgeInsets.symmetric(horizontal: 12),
-               decoration: BoxDecoration(color: widget.theme.background, borderRadius: BorderRadius.circular(12)),
-               child: DropdownButton<String>(
-                 value: selectedType, isExpanded: true, underline: const SizedBox(),
-                 dropdownColor: widget.theme.surface,
-                 style: TextStyle(color: widget.theme.textMain),
-                 items: types.entries.map((e) => DropdownMenuItem(value: e.key, child: Row(children: [Icon(_getIcon(e.key), color: _getColor(e.key), size: 20), const SizedBox(width: 8), Text(e.value)]))).toList(),
-                 onChanged: (v) => setSheetState(() => selectedType = v!),
-               ),
-             ),
-             const SizedBox(height: 12),
-             // Switch chọn Active Low cho Edit
-             SwitchListTile(
-               title: Text("Mức thấp (Active Low)", style: TextStyle(color: widget.theme.textMain, fontSize: 14)),
-               subtitle: Text("Bật khi xuất mức LOW (Relay/LED NodeMCU)", style: TextStyle(color: widget.theme.textSub, fontSize: 11)),
-               value: isInverted,
-               activeColor: widget.theme.primary,
-               onChanged: (v) => setSheetState(() => isInverted = v),
-             ),
-             const SizedBox(height: 20),
-             SizedBox(width: double.infinity, child: ElevatedButton(
-               style: ElevatedButton.styleFrom(backgroundColor: widget.theme.primary, padding: const EdgeInsets.symmetric(vertical: 16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
-               onPressed: () async {
-                 if (nameController.text.isNotEmpty) {
-                   Navigator.pop(context);
-                   bool ok = await ApiService.updateDevice(deviceId, {
-                     "name": nameController.text.trim(),
-                     "type": selectedType,
-                     "room": selectedRoom,
-                     "is_inverted": isInverted,
-                   });
-                   if (ok) {
-                     if (mounted) {
-                       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("✅ Đã cập nhật: ${nameController.text}")));
-                     }
-                   } else {
-                     if (mounted) {
-                       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("❌ Lỗi cập nhật thiết bị!")));
-                     }
-                   }
-                 }
-               },
-               child: const Text("Lưu thay đổi", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
-             )),
-             const SizedBox(height: 30),
-           ]),
-         ),
-       ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-              Row(children: [
-                  Container(width: 45, height: 45, decoration: BoxDecoration(shape: BoxShape.circle, color: widget.theme.surface, border: Border.all(color: widget.theme.primary)), child: Icon(Icons.person, color: widget.theme.textMain)),
-                  const SizedBox(width: 12),
-                  Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(widget.tr('welcome'), style: TextStyle(color: widget.theme.textSub, fontSize: 12)), Text(widget.userName, style: TextStyle(color: widget.theme.textMain, fontSize: 20, fontWeight: FontWeight.bold))]),
-              ]),
-              Row(
-                children: [
-                  GestureDetector(
-                    onTap: _showCameraStream, 
-                    child: CircleAvatar(backgroundColor: widget.theme.surface, child: const Icon(Icons.videocam, color: Colors.cyanAccent))
-                  ),
-                  const SizedBox(width: 12),
-                  GestureDetector(
-                    onTap: _showAddDeviceDialog, 
-                    child: CircleAvatar(backgroundColor: widget.theme.surface, child: Icon(Icons.add, color: widget.theme.primary))
-                  ),
-                ],
-              ),
-          ]),
-          const SizedBox(height: 24),
-          Row(children: [Expanded(child: _buildEnvCard(widget.tr('temp'), currentTemp, "°C", Icons.thermostat, Colors.orange)), const SizedBox(width: 16), Expanded(child: _buildEnvCard(widget.tr('hum'), currentHum, "%", Icons.water_drop, Colors.blue))]),
-          const SizedBox(height: 24),
-          Text(widget.tr('my_devices'), style: TextStyle(color: widget.theme.textMain, fontSize: 18, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 16),
-          // 🔥 DYNAMIC: Gom nhóm thiết bị theo Phòng
-          devices.isEmpty && !isLoading
-            ? Center(child: Padding(
-                padding: const EdgeInsets.all(40),
-                child: Column(children: [
-                  Icon(Icons.devices_other, size: 60, color: widget.theme.textSub),
-                  const SizedBox(height: 12),
-                  Text("Chưa có thiết bị nào", style: TextStyle(color: widget.theme.textSub, fontSize: 16)),
-                  const SizedBox(height: 8),
-                  Text("Bấm nút + để thêm thiết bị mới", style: TextStyle(color: widget.theme.textSub, fontSize: 12)),
-                ]),
-              ))
-            : Column(children: _buildGroupedDevices()),
-        ],
-      ),
-    );
-  }
-
-  // 🔥 Gom nhóm thiết bị theo Phòng, mỗi phòng có header + grid riêng
-  List<Widget> _buildGroupedDevices() {
-    // Nhóm thiết bị theo room
-    final Map<String, List<Map<String, dynamic>>> grouped = {};
-    for (final d in devices) {
-      final room = (d['room'] as String?)?.isNotEmpty == true ? d['room'] as String : 'Khác';
-      grouped.putIfAbsent(room, () => []);
-      grouped[room]!.add(d);
-    }
-
-    final List<Widget> widgets = [];
-    final roomIcons = {
-      'Phòng Khách': Icons.weekend, 'Phòng Ngủ': Icons.bed,
-      'Nhà Bếp': Icons.kitchen, 'Sân Vườn': Icons.yard,
-      'Phòng Tắm': Icons.bathtub, 'Entrance': Icons.door_front_door,
-    };
-
-    grouped.forEach((room, devicesInRoom) {
-      // Header phòng
-      widgets.add(
-        Padding(
-          padding: const EdgeInsets.only(bottom: 12, top: 8),
-          child: Row(children: [
-            Container(
-              padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(color: widget.theme.primary.withOpacity(0.15), borderRadius: BorderRadius.circular(8)),
-              child: Icon(roomIcons[room] ?? Icons.room, color: widget.theme.primary, size: 16),
-            ),
-            const SizedBox(width: 10),
-            Text(room, style: TextStyle(color: widget.theme.textMain, fontSize: 15, fontWeight: FontWeight.w600)),
-            const SizedBox(width: 6),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-              decoration: BoxDecoration(color: widget.theme.primary.withOpacity(0.1), borderRadius: BorderRadius.circular(10)),
-              child: Text("${devicesInRoom.length}", style: TextStyle(color: widget.theme.primary, fontSize: 11, fontWeight: FontWeight.bold)),
-            ),
-          ]),
-        ),
-      );
-
-      // Grid 2 cột cho mỗi phòng
-      widgets.add(
-        GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, childAspectRatio: 1.05, mainAxisSpacing: 10, crossAxisSpacing: 10),
-          itemCount: devicesInRoom.length,
-          itemBuilder: (context, index) {
-            final d = devicesInRoom[index];
-            final deviceId = d['device_id'] as String? ?? '';
-            final name = d['name'] as String? ?? deviceId;
-            final type = d['type'] as String? ?? 'unknown';
-            final isOn = d['status'] as bool? ?? false;
-            final hasFw = d['has_firmware'] as bool? ?? true;
-            final pinLabel = d['pin_label'] as String?;
-            return _buildDeviceCard(name, room, _getIcon(type), isOn, _getColor(type), deviceId, hasFw: hasFw, pinLabel: pinLabel);
-          },
-        ),
-      );
-      widgets.add(const SizedBox(height: 8));
-    });
-
-    return widgets;
-  }
-
-  Widget _buildEnvCard(String title, String value, String unit, IconData icon, Color color) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(color: widget.theme.surface, borderRadius: BorderRadius.circular(20), border: Border.all(color: widget.theme.border)),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Icon(icon, color: color), const SizedBox(height: 12), Text(title, style: TextStyle(color: widget.theme.textSub, fontSize: 12)), RichText(text: TextSpan(children: [TextSpan(text: value, style: TextStyle(color: widget.theme.textMain, fontSize: 24, fontWeight: FontWeight.bold)), TextSpan(text: unit, style: TextStyle(color: widget.theme.textSub, fontSize: 16))]))]),
-    );
-  }
-
-  Widget _buildDeviceCard(String name, String room, IconData icon, bool isOn, Color color, String deviceId, {bool hasFw = true, String? pinLabel}) {
-    return GestureDetector(
-      onTap: () {
-        if (!hasFw) {
-          showDialog(context: context, builder: (context) => AlertDialog(title: const Text("Cảnh báo"), content: const Text("Thiết bị này chưa cập nhật firmware, có thể không hoạt động ổn định."), actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text("OK"))]));
-        } else {
-          _toggleDevice(deviceId, !isOn);
-        }
-      },
-      onLongPress: () {
-        showModalBottomSheet(
-          context: context,
-          backgroundColor: Colors.transparent,
-          builder: (context) => Container(
-            decoration: BoxDecoration(
-              color: widget.theme.surface,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-            ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (sheetCtx, setSheetState) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            14,
+            0,
+            14,
+            MediaQuery.of(ctx).viewInsets.bottom + 14,
+          ),
+          child: LiquidGlassBox(
+            borderRadius: 30,
+            blur: 30,
+            opacity: 0.18,
+            padding: const EdgeInsets.all(22),
             child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                Text(
+                  widget.tr('add_device'),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 19,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                LiquidGlassTextField(
+                  controller: nameCtrl,
+                  hintText: "Tên thiết bị (vd: Đèn Bàn)",
+                  prefixIcon: Icons.label_outline_rounded,
+                ),
                 const SizedBox(height: 10),
-                Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.grey, borderRadius: BorderRadius.circular(2))),
-                Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Text(name, style: TextStyle(color: widget.theme.textMain, fontSize: 18, fontWeight: FontWeight.bold)),
+                LiquidGlassTextField(
+                  controller: idCtrl,
+                  hintText: "Device ID (vd: led_3)",
+                  prefixIcon: Icons.memory_rounded,
                 ),
-                ListTile(
-                  leading: const Icon(Icons.edit, color: Colors.blue),
-                  title: Text("Chỉnh sửa thiết bị", style: TextStyle(color: widget.theme.textMain)),
-                  onTap: () {
-                    Navigator.pop(context);
-                    _showEditDeviceDialog(devices.firstWhere((d) => d['device_id'] == deviceId));
-                  },
+                const SizedBox(height: 10),
+                LiquidGlassTextField(
+                  controller: roomCtrl,
+                  hintText: "Phòng (vd: Phòng Khách)",
+                  prefixIcon: Icons.meeting_room_outlined,
                 ),
-                ListTile(
-                  leading: const Icon(Icons.share, color: AppColors.primary),
-                  title: Text("Chia sẻ thiết bị", style: TextStyle(color: widget.theme.textMain)),
-                  onTap: () {
-                    Navigator.pop(context);
-                    Navigator.push(context, MaterialPageRoute(builder: (context) => ShareDeviceScreen(deviceName: name)));
-                  },
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    ('light', 'Đèn', Icons.lightbulb_rounded),
+                    ('fan', 'Quạt', Icons.mode_fan_off_rounded),
+                    ('ac', 'Điều hòa', Icons.ac_unit_rounded),
+                    ('door', 'Cửa', Icons.lock_rounded),
+                  ].map((item) {
+                    final active = selectedType == item.$1;
+                    return GestureDetector(
+                      onTap: () => setSheetState(() => selectedType = item.$1),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(14),
+                          color: active
+                              ? const Color(0xFF38BDF8).withValues(alpha: 0.30)
+                              : Colors.white.withValues(alpha: 0.08),
+                          border: Border.all(
+                            color: active
+                                ? const Color(0xFF38BDF8)
+                                : Colors.white.withValues(alpha: 0.16),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(item.$3, size: 15, color: active ? Colors.white : Colors.white70),
+                            const SizedBox(width: 6),
+                            Text(
+                              item.$2,
+                              style: TextStyle(
+                                color: active ? Colors.white : Colors.white70,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }).toList(),
                 ),
-                ListTile(
-                  leading: const Icon(Icons.delete, color: Colors.red),
-                  title: const Text("Xóa thiết bị", style: TextStyle(color: Colors.red)),
+                const SizedBox(height: 18),
+                LiquidGlassButton(
+                  tint: const Color(0xFF38BDF8),
+                  opacity: 0.34,
+                  isLoading: saving,
                   onTap: () async {
-                    final messenger = ScaffoldMessenger.of(context);
-                    Navigator.pop(context);
-                    bool ok = await ApiService.deleteDevice(deviceId);
+                    if (nameCtrl.text.trim().isEmpty || idCtrl.text.trim().isEmpty) {
+                      showLiquidGlassSnackBar(
+                        context,
+                        "Vui lòng nhập Tên thiết bị và Device ID",
+                        isError: true,
+                      );
+                      return;
+                    }
+                    setSheetState(() => saving = true);
+                    final ok = await ApiService.createDevice({
+                      "device_id": idCtrl.text.trim(),
+                      "name": nameCtrl.text.trim(),
+                      "type": selectedType,
+                      "room": roomCtrl.text.trim().isEmpty ? "Phòng Khách" : roomCtrl.text.trim(),
+                    });
+                    if (ctx.mounted) Navigator.pop(ctx);
+                    if (!mounted) return;
                     if (ok) {
-                      messenger.showSnackBar(SnackBar(content: Text("🗑️ Đã xóa: $name")));
+                      showLiquidGlassSnackBar(context, "Đã thêm thiết bị mới!", isSuccess: true);
+                      _loadAllDevices();
+                    } else {
+                      showLiquidGlassSnackBar(context, "Không thể thêm thiết bị", isError: true);
                     }
                   },
+                  child: Text(
+                    widget.tr('add_now'),
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                  ),
                 ),
-                const SizedBox(height: 20),
               ],
             ),
           ),
-        );
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: BoxDecoration(color: widget.theme.surface, borderRadius: BorderRadius.circular(16), border: Border.all(color: isOn ? color.withOpacity(0.5) : Colors.transparent, width: 2), boxShadow: widget.theme.isDark ? [] : [BoxShadow(color: Colors.black12, blurRadius: 10, offset: const Offset(0, 5))]),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-            Stack(
-              clipBehavior: Clip.none,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return RefreshIndicator(
+      color: const Color(0xFF38BDF8),
+      backgroundColor: const Color(0xFF111B2E),
+      onRefresh: _loadAllDevices,
+      child: SingleChildScrollView(
+        physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 115),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Icon(icon, color: isOn ? color : Colors.grey, size: 24),
-                if (!hasFw) Positioned(
-                  top: -8,
-                  right: -8,
-                  child: Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: const BoxDecoration(color: Colors.amber, shape: BoxShape.circle),
-                    child: const Icon(Icons.priority_high, color: Colors.white, size: 8),
+                Expanded(
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(color: const Color(0xFF38BDF8), width: 1.6),
+                          boxShadow: [
+                            BoxShadow(
+                              color: const Color(0xFF38BDF8).withValues(alpha: 0.3),
+                              blurRadius: 14,
+                            ),
+                          ],
+                        ),
+                        child: ClipOval(
+                          child: widget.userAvatar.isNotEmpty
+                              ? Image.network(
+                                  widget.userAvatar,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) =>
+                                      const Icon(Icons.person_rounded, color: Colors.white),
+                                )
+                              : const Icon(Icons.person_rounded, color: Colors.white),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              widget.tr('welcome'),
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.65),
+                                fontSize: 12,
+                              ),
+                            ),
+                            Text(
+                              widget.userName.isEmpty ? "SmartHome" : widget.userName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 20,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Row(
+                  children: [
+                    LiquidGlassButton(
+                      borderRadius: 16,
+                      padding: const EdgeInsets.all(11),
+                      tint: const Color(0xFF22D3EE),
+                      opacity: 0.18,
+                      onTap: _showCameraStream,
+                      child: const Icon(Icons.videocam_rounded, color: Color(0xFF67E8F9), size: 20),
+                    ),
+                    const SizedBox(width: 10),
+                    LiquidGlassButton(
+                      borderRadius: 16,
+                      padding: const EdgeInsets.all(11),
+                      tint: const Color(0xFF38BDF8),
+                      opacity: 0.28,
+                      onTap: _showAddDeviceDialog,
+                      child: const Icon(Icons.add_rounded, color: Colors.white, size: 20),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 22),
+            Row(
+              children: [
+                Expanded(
+                  child: EnvInfoCard(
+                    title: widget.tr('temp'),
+                    value: currentTemp,
+                    unit: "°C",
+                    icon: Icons.thermostat_rounded,
+                    iconColor: const Color(0xFFFB923C),
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: EnvInfoCard(
+                    title: widget.tr('hum'),
+                    value: currentHum,
+                    unit: "%",
+                    icon: Icons.water_drop_rounded,
+                    iconColor: const Color(0xFF38BDF8),
                   ),
                 ),
               ],
             ),
-            Transform.scale(scale: 0.8, child: Switch(value: isOn, onChanged: (v) => _toggleDevice(deviceId, v), activeColor: color)),
-          ]),
-          Flexible(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-            Row(children: [
-              Flexible(child: Text(name, style: TextStyle(color: widget.theme.textMain, fontWeight: FontWeight.bold, fontSize: 13), maxLines: 1, overflow: TextOverflow.ellipsis)),
-              if (!hasFw) Padding(padding: const EdgeInsets.only(left: 4), child: Icon(Icons.warning_amber_rounded, color: Colors.amber[700], size: 12)),
-            ]),
-            const SizedBox(height: 2),
+            const SizedBox(height: 24),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(isOn ? "On" : "Off", style: TextStyle(color: isOn ? color : Colors.grey, fontWeight: FontWeight.bold, fontSize: 12)),
-                if (pinLabel != null) Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                  decoration: BoxDecoration(color: widget.theme.primary.withOpacity(0.1), borderRadius: BorderRadius.circular(4)),
-                  child: Text(pinLabel, style: TextStyle(color: widget.theme.primary, fontSize: 9, fontWeight: FontWeight.bold)),
+                Text(
+                  widget.tr('my_devices'),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 19,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                Text(
+                  "${devices.where((d) => d['status'] == true).length}/${devices.length} ON",
+                  style: const TextStyle(
+                    color: Color(0xFF7DD3FC),
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ],
             ),
-          ])),
-        ]),
-      ),
-    );
-  }
-}
-
-// --- TAB 3: ANALYTICS ---
-class _AnalyticsTab extends StatelessWidget {
-  final String lang;
-  final Function(String) tr;
-  final AppThemeColors theme;
-  const _AnalyticsTab({required this.lang, required this.tr, required this.theme});
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: theme.background,
-      appBar: AppBar(title: Text(tr('analytics_title'), style: TextStyle(color: theme.textMain)), backgroundColor: theme.background, centerTitle: true, automaticallyImplyLeading: false, iconTheme: IconThemeData(color: theme.icon)),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          children: [
-            Container(padding: const EdgeInsets.all(20), decoration: BoxDecoration(gradient: LinearGradient(colors: [theme.primary.withOpacity(0.8), theme.primary.withOpacity(0.4)], begin: Alignment.topLeft, end: Alignment.bottomRight), borderRadius: BorderRadius.circular(20)), child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(tr('total_power'), style: const TextStyle(color: Colors.white70)), const SizedBox(height: 8), const Text("42.5 kWh", style: TextStyle(color: Colors.white, fontSize: 32, fontWeight: FontWeight.bold))]), const Icon(Icons.bolt, color: Colors.yellow, size: 40)])),
-            const SizedBox(height: 24),
-            Container(padding: const EdgeInsets.all(20), decoration: BoxDecoration(color: theme.surface, borderRadius: BorderRadius.circular(20), border: Border.all(color: theme.border)), child: Column(children: [Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text(tr('weekly_usage'), style: TextStyle(color: theme.textMain, fontWeight: FontWeight.bold)), const Icon(Icons.calendar_today, color: Colors.grey, size: 16)]), const SizedBox(height: 30), Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, crossAxisAlignment: CrossAxisAlignment.end, children: [_buildBar("T2", 40, false), _buildBar("T3", 60, false), _buildBar("T4", 30, false), _buildBar("T5", 90, true), _buildBar("T6", 50, false), _buildBar("T7", 70, false), _buildBar("CN", 45, false)])])),
-            const SizedBox(height: 20),
-            Align(alignment: Alignment.centerLeft, child: Text(tr('device_usage'), style: TextStyle(color: theme.textMain, fontSize: 18, fontWeight: FontWeight.bold))),
-            const SizedBox(height: 10),
-            _buildUsageItem("Smart AC", "15.2 kWh", Icons.ac_unit, Colors.blue),
-            _buildUsageItem("Smart Light", "4.1 kWh", Icons.lightbulb, Colors.yellow),
-            _buildUsageItem("Kitchen Hub", "8.5 kWh", Icons.kitchen, Colors.orange),
+            const SizedBox(height: 14),
+            if (isLoading)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 40),
+                child: Center(child: CircularProgressIndicator(color: Color(0xFF38BDF8))),
+              )
+            else if (devices.isEmpty)
+              const LiquidGlassBox(
+                borderRadius: 24,
+                opacity: 0.12,
+                padding: EdgeInsets.all(24),
+                child: Center(
+                  child: Text(
+                    "Chưa có thiết bị nào. Bấm nút + để thêm.",
+                    style: TextStyle(color: Colors.white70),
+                  ),
+                ),
+              )
+            else
+              Column(children: _buildGroupedDevices()),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildBar(String day, double height, bool isHigh) {
-    return Column(children: [Container(width: 12, height: height, decoration: BoxDecoration(color: isHigh ? theme.primary : (theme.isDark ? Colors.grey[700] : Colors.grey[300]), borderRadius: BorderRadius.circular(4))), const SizedBox(height: 8), Text(day, style: TextStyle(color: theme.textSub, fontSize: 10))]);
-  }
-  Widget _buildUsageItem(String name, String usage, IconData icon, Color color) {
-    return Container(margin: const EdgeInsets.only(bottom: 10), padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: theme.surface, borderRadius: BorderRadius.circular(12)), child: Row(children: [Container(padding: const EdgeInsets.all(8), decoration: BoxDecoration(color: color.withOpacity(0.1), borderRadius: BorderRadius.circular(8)), child: Icon(icon, color: color, size: 20)), const SizedBox(width: 12), Expanded(child: Text(name, style: TextStyle(color: theme.textMain, fontWeight: FontWeight.bold))), Text(usage, style: TextStyle(color: theme.textSub))]));
+  List<Widget> _buildGroupedDevices() {
+    final Map<String, List<JsonMap>> grouped = {};
+    for (final d in devices) {
+      final room = (d['room'] as String?)?.isNotEmpty == true ? d['room'] as String : 'Khác';
+      grouped.putIfAbsent(room, () => []).add(d);
+    }
+
+    final widgets = <Widget>[];
+    grouped.forEach((room, list) {
+      widgets.add(
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10, top: 6),
+          child: Row(
+            children: [
+              Text(
+                room,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  "${list.length}",
+                  style: const TextStyle(
+                    color: Color(0xFF7DD3FC),
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      widgets.add(
+        GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 2,
+            childAspectRatio: 1.04,
+            mainAxisSpacing: 12,
+            crossAxisSpacing: 12,
+          ),
+          itemCount: list.length,
+          itemBuilder: (context, i) {
+            final d = list[i];
+            final id = d['device_id'] as String? ?? '';
+            final name = d['name'] as String? ?? id;
+            final isOn = d['status'] as bool? ?? false;
+            final color = _getColor(d['type'] as String?);
+            return DeviceCard(
+              name: name,
+              room: room,
+              icon: _getIcon(d['type'] as String?),
+              isOn: isOn,
+              activeColor: color,
+              statusText: isOn
+                  ? (widget.lang == 'en' ? "Active" : "Đang bật")
+                  : (widget.lang == 'en' ? "Off" : "Đã tắt"),
+              onTap: () => _toggleDevice(id, !isOn),
+              onLongPress: () => _showDeviceActions(d),
+              onToggle: (v) => _toggleDevice(id, v),
+            );
+          },
+        ),
+      );
+      widgets.add(const SizedBox(height: 12));
+    });
+    return widgets;
   }
 }
 
-// --- TAB 4: SETTINGS ---
+class _AnalyticsTab extends StatelessWidget {
+  final String lang;
+  final Function(String) tr;
+  final AppThemeColors theme;
+  const _AnalyticsTab({required this.lang, required this.tr, required this.theme});
+
+  static const _weeklyValues = [
+    ('T2', 0.48, '5.2'),
+    ('T3', 0.62, '6.8'),
+    ('T4', 0.55, '6.0'),
+    ('T5', 0.78, '8.5'),
+    ('T6', 0.68, '7.4'),
+    ('T7', 0.90, '9.8'),
+    ('CN', 0.72, '7.9'),
+  ];
+
+  static const _deviceUsage = [
+    ('Điều hòa Phòng Khách', '18.4 kWh', 0.68, Color(0xFF38BDF8), Icons.ac_unit_rounded),
+    ('Hệ thống Đèn LED', '11.2 kWh', 0.44, Color(0xFFFBBF24), Icons.lightbulb_rounded),
+    ('Quạt Thông Minh', '7.6 kWh', 0.30, Color(0xFF34D399), Icons.mode_fan_off_rounded),
+    ('ESP32-CAM & Cảm biến', '5.3 kWh', 0.22, Color(0xFF818CF8), Icons.videocam_rounded),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      physics: const BouncingScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 115),
+      children: [
+        Text(
+          tr('analytics_title'),
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 24,
+            fontWeight: FontWeight.bold,
+            letterSpacing: -0.4,
+          ),
+        ),
+        const SizedBox(height: 16),
+        LiquidGlassBox(
+          borderRadius: 26,
+          tint: const Color(0xFF38BDF8),
+          opacity: 0.22,
+          padding: const EdgeInsets.all(22),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    tr('total_power'),
+                    style: TextStyle(color: Colors.white.withValues(alpha: 0.75), fontSize: 13.5),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    "42.5 kWh",
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 32,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF34D399).withValues(alpha: 0.22),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Text(
+                      "↓ 8.4% so với tuần trước",
+                      style: TextStyle(
+                        color: Color(0xFF6EE7B7),
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: const Color(0xFFFBBF24).withValues(alpha: 0.18),
+                  border: Border.all(color: const Color(0xFFFBBF24).withValues(alpha: 0.5)),
+                ),
+                child: const Icon(Icons.bolt_rounded, color: Color(0xFFFBBF24), size: 36),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+        LiquidGlassBox(
+          borderRadius: 26,
+          opacity: 0.13,
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                tr('weekly_usage'),
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 18),
+              SizedBox(
+                height: 135,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: _weeklyValues.map((day) {
+                    final isPeak = day.$2 >= 0.85;
+                    return Column(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        Text(
+                          day.$3,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.55),
+                            fontSize: 10.5,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Container(
+                          width: 24,
+                          height: 86 * day.$2,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(10),
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: isPeak
+                                  ? [const Color(0xFF38BDF8), const Color(0xFF818CF8)]
+                                  : [
+                                      const Color(0xFF38BDF8).withValues(alpha: 0.65),
+                                      const Color(0xFF38BDF8).withValues(alpha: 0.18),
+                                    ],
+                            ),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: isPeak ? 0.45 : 0.18),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          day.$1,
+                          style: TextStyle(
+                            color: isPeak ? const Color(0xFF7DD3FC) : Colors.white70,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    );
+                  }).toList(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+        Text(
+          tr('device_usage'),
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 17,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        const SizedBox(height: 12),
+        ..._deviceUsage.map((item) => Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: LiquidGlassBox(
+                borderRadius: 20,
+                opacity: 0.11,
+                padding: const EdgeInsets.all(14),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: item.$4.withValues(alpha: 0.20),
+                        borderRadius: BorderRadius.circular(13),
+                      ),
+                      child: Icon(item.$5, color: item.$4, size: 20),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                item.$1,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 14,
+                                ),
+                              ),
+                              Text(
+                                item.$2,
+                                style: TextStyle(
+                                  color: item.$4,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(6),
+                            child: LinearProgressIndicator(
+                              value: item.$3,
+                              minHeight: 6,
+                              backgroundColor: Colors.white.withValues(alpha: 0.10),
+                              valueColor: AlwaysStoppedAnimation<Color>(item.$4),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            )),
+      ],
+    );
+  }
+}
+
 class _SettingsTab extends StatefulWidget {
   final String lang;
   final Function(String) tr;
@@ -1241,8 +1686,21 @@ class _SettingsTab extends StatefulWidget {
   final Function(bool) onThemeChanged;
   final String userName;
   final String userEmail;
+  final String userAvatar;
+  final VoidCallback onSetPasswordTap;
 
-  const _SettingsTab({required this.lang, required this.tr, required this.onLanguageChanged, required this.theme, required this.isDarkMode, required this.onThemeChanged, required this.userName, required this.userEmail});
+  const _SettingsTab({
+    required this.lang,
+    required this.tr,
+    required this.onLanguageChanged,
+    required this.theme,
+    required this.isDarkMode,
+    required this.onThemeChanged,
+    required this.userName,
+    required this.userEmail,
+    required this.userAvatar,
+    required this.onSetPasswordTap,
+  });
 
   @override
   State<_SettingsTab> createState() => _SettingsTabState();
@@ -1250,50 +1708,626 @@ class _SettingsTab extends StatefulWidget {
 
 class _SettingsTabState extends State<_SettingsTab> {
   bool _notifEnabled = true;
-  bool _automationEnabled = false;
+  bool _faceIdEnabled = true;
+  int _savedAccountCount = 0;
 
-  void _handleLogout() {
-    showDialog(context: context, builder: (context) => AlertDialog(backgroundColor: widget.theme.surface, title: Text(widget.tr('logout'), style: TextStyle(color: widget.theme.textMain)), content: Text(widget.tr('confirm_logout'), style: TextStyle(color: widget.theme.textSub)), actions: [TextButton(onPressed: () => Navigator.pop(context), child: Text(widget.tr('cancel'), style: const TextStyle(color: Colors.grey))), TextButton(onPressed: () {Navigator.pop(context); Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const LoginScreen()));}, child: Text(widget.tr('logout'), style: const TextStyle(color: Colors.red)))]));
-  }
-
-  void _showLanguagePicker() {
-    showModalBottomSheet(context: context, backgroundColor: widget.theme.surface, builder: (context) => Column(mainAxisSize: MainAxisSize.min, children: [
-        ListTile(leading: const Text("🇻🇳", style: TextStyle(fontSize: 24)), title: Text("Tiếng Việt", style: TextStyle(color: widget.theme.textMain)), trailing: widget.lang == 'vi' ? Icon(Icons.check, color: widget.theme.primary) : null, onTap: () {widget.onLanguageChanged('vi'); Navigator.pop(context);}),
-        ListTile(leading: const Text("🇺🇸", style: TextStyle(fontSize: 24)), title: Text("English", style: TextStyle(color: widget.theme.textMain)), trailing: widget.lang == 'en' ? Icon(Icons.check, color: widget.theme.primary) : null, onTap: () {widget.onLanguageChanged('en'); Navigator.pop(context);}),
-    ]));
+  @override
+  void initState() {
+    super.initState();
+    _loadSecurityPreferences();
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: widget.theme.background,
-      appBar: AppBar(title: Text(widget.tr('settings_title'), style: TextStyle(color: widget.theme.textMain)), backgroundColor: widget.theme.background, centerTitle: true, automaticallyImplyLeading: false),
-      body: ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          Container(padding: const EdgeInsets.all(16), decoration: BoxDecoration(color: widget.theme.surface, borderRadius: BorderRadius.circular(16), border: Border.all(color: widget.theme.border)), child: Row(children: [Container(width: 60, height: 60, decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: widget.theme.primary), color: Colors.grey[800]), child: const Icon(Icons.person, color: Colors.white, size: 30)), const SizedBox(width: 16), Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(widget.userName, style: TextStyle(color: widget.theme.textMain, fontSize: 18, fontWeight: FontWeight.bold)), Text(widget.userEmail, style: TextStyle(color: widget.theme.textSub, fontSize: 14))])])),
-          const SizedBox(height: 24),
-          _buildSection(widget.tr('general')),
-          _buildItem(Icons.notifications, widget.tr('push_notif'), hasSwitch: true, value: _notifEnabled, onChanged: (v) => setState(() => _notifEnabled = v), color: Colors.blue),
-          _buildItem(Icons.language, widget.tr('language'), trailing: widget.lang == 'vi' ? "Tiếng Việt" : "English", onTap: _showLanguagePicker, color: Colors.orange),
-          _buildItem(Icons.dark_mode, widget.tr('theme'), hasSwitch: true, value: widget.isDarkMode, onChanged: (val) => widget.onThemeChanged(val), color: Colors.purple),
-          const SizedBox(height: 20),
-          _buildSection(widget.tr('device')),
-          _buildItem(Icons.smart_toy, widget.tr('ai_config'), color: Colors.green),
-          _buildItem(Icons.bolt, widget.tr('automation'), hasSwitch: true, value: _automationEnabled, onChanged: (v) => setState(() => _automationEnabled = v), color: Colors.cyan),
-          const SizedBox(height: 30),
-          OutlinedButton(onPressed: _handleLogout, style: OutlinedButton.styleFrom(side: BorderSide(color: Colors.red.withOpacity(0.5)), padding: const EdgeInsets.symmetric(vertical: 14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [const Icon(Icons.logout, color: Colors.red), const SizedBox(width: 8), Text(widget.tr('logout'), style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold))])),
-        ],
+  void didUpdateWidget(covariant _SettingsTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.userEmail != widget.userEmail) {
+      _loadSecurityPreferences();
+    }
+  }
+
+  Future<void> _loadSecurityPreferences() async {
+    final accounts = await CredentialStorageService.getSavedAccounts();
+    final current = await CredentialStorageService.getAccountByEmail(widget.userEmail);
+    if (!mounted) return;
+    setState(() {
+      _savedAccountCount = accounts.length;
+      _faceIdEnabled = current?.biometricEnabled ?? true;
+    });
+  }
+
+  Future<void> _toggleFaceId(bool value) async {
+    if (value) {
+      final result = await BiometricService.authenticate(
+        context,
+        accountLabel: widget.userEmail,
+        reason: 'Xác nhận Face ID để bật mở khóa nhanh',
+      );
+      if (!mounted) return;
+      if (!result.authenticated) {
+        showLiquidGlassSnackBar(context, result.message);
+        return;
+      }
+    }
+    await CredentialStorageService.setBiometricEnabled(widget.userEmail, value);
+    if (!mounted) return;
+    setState(() => _faceIdEnabled = value);
+    showLiquidGlassSnackBar(
+      context,
+      value ? "Đã bật đăng nhập nhanh bằng Face ID!" : "Đã tắt đăng nhập bằng Face ID",
+      isSuccess: value,
+    );
+  }
+
+  Future<void> _showSavedAccountsSheet() async {
+    var accounts = await CredentialStorageService.getSavedAccounts();
+    if (!mounted) return;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+          child: LiquidGlassBox(
+            borderRadius: 28,
+            blur: 28,
+            opacity: 0.18,
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  "Tài khoản đã ghi nhớ",
+                  style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  "Danh sách Gmail / tài khoản được lưu cho đăng nhập nhanh & Face ID.",
+                  style: TextStyle(color: Colors.white.withValues(alpha: 0.65), fontSize: 12.5),
+                ),
+                const SizedBox(height: 14),
+                if (accounts.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 16),
+                    child: Center(
+                      child: Text(
+                        "Chưa có tài khoản nào được lưu",
+                        style: TextStyle(color: Colors.white60),
+                      ),
+                    ),
+                  )
+                else
+                  ...accounts.map((acc) => Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+                          ),
+                          child: Row(
+                            children: [
+                              CircleAvatar(
+                                radius: 18,
+                                backgroundColor: Colors.white.withValues(alpha: 0.14),
+                                backgroundImage:
+                                    acc.avatarUrl.isNotEmpty ? NetworkImage(acc.avatarUrl) : null,
+                                child: acc.avatarUrl.isEmpty
+                                    ? const Icon(Icons.person_rounded, color: Colors.white, size: 18)
+                                    : null,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      acc.email,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 13.5,
+                                      ),
+                                    ),
+                                    Text(
+                                      "${acc.isGoogle ? 'Google' : 'Email'} • ${acc.hasPassword ? 'Có MK' : 'Chỉ phiên'} • ${acc.biometricEnabled ? 'Face ID' : 'Tắt Face ID'}",
+                                      style: TextStyle(
+                                        color: Colors.white.withValues(alpha: 0.58),
+                                        fontSize: 11.5,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              IconButton(
+                                onPressed: () async {
+                                  await CredentialStorageService.removeAccount(acc.email);
+                                  accounts = await CredentialStorageService.getSavedAccounts();
+                                  setSheetState(() {});
+                                  _loadSecurityPreferences();
+                                },
+                                icon: const Icon(
+                                  Icons.delete_outline_rounded,
+                                  color: Color(0xFFFDA4AF),
+                                  size: 20,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
 
-  Widget _buildSection(String title) => Padding(padding: const EdgeInsets.only(bottom: 10, left: 5), child: Text(title, style: TextStyle(color: widget.theme.textSub, fontWeight: FontWeight.bold, fontSize: 12)));
+  void _showServerUrlDialog() {
+    final ctrl = TextEditingController(text: Constants.baseUrl);
+    showGeneralDialog(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'ServerUrl',
+      barrierColor: Colors.black54,
+      pageBuilder: (dialogCtx, _, __) => Center(
+        child: Material(
+          color: Colors.transparent,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: LiquidGlassBox(
+              borderRadius: 28,
+              blur: 28,
+              opacity: 0.18,
+              padding: const EdgeInsets.all(22),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    "Địa chỉ Backend Server",
+                    style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 12),
+                  LiquidGlassTextField(
+                    controller: ctrl,
+                    hintText: "http://127.0.0.1:8000",
+                    prefixIcon: Icons.dns_rounded,
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: LiquidGlassButton(
+                          borderRadius: 14,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          opacity: 0.10,
+                          onTap: () => Navigator.pop(dialogCtx),
+                          child: const Text("Hủy", style: TextStyle(color: Colors.white70)),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: LiquidGlassButton(
+                          borderRadius: 14,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          tint: const Color(0xFF38BDF8),
+                          opacity: 0.34,
+                          onTap: () async {
+                            await Constants.updateBaseUrl(ctrl.text);
+                            if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                            if (mounted) {
+                              showLiquidGlassSnackBar(
+                                context,
+                                "Đã cập nhật: ${Constants.baseUrl}",
+                                isSuccess: true,
+                              );
+                            }
+                          },
+                          child: const Text(
+                            "Lưu",
+                            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
-  Widget _buildItem(IconData icon, String title, {bool hasSwitch = false, bool value = false, ValueChanged<bool>? onChanged, String? trailing, VoidCallback? onTap, Color color = Colors.grey}) {
-    return GestureDetector(
-      onTap: hasSwitch ? () => onChanged?.call(!value) : onTap,
-      child: Container(margin: const EdgeInsets.only(bottom: 10), padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12), decoration: BoxDecoration(color: widget.theme.surface, borderRadius: BorderRadius.circular(12)), child: Row(children: [Container(padding: const EdgeInsets.all(8), decoration: BoxDecoration(color: color.withOpacity(0.1), borderRadius: BorderRadius.circular(8)), child: Icon(icon, color: color, size: 20)), const SizedBox(width: 16), Expanded(child: Text(title, style: TextStyle(color: widget.theme.textMain, fontSize: 16))), if (hasSwitch) Switch(value: value, onChanged: onChanged, activeColor: widget.theme.primary) else if (trailing != null) Row(children: [Text(trailing, style: TextStyle(color: widget.theme.textSub)), Icon(Icons.chevron_right, color: widget.theme.textSub)]) else Icon(Icons.chevron_right, color: widget.theme.textSub)])),
+  void _confirmLogout() {
+    showGeneralDialog(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'ConfirmLogout',
+      barrierColor: Colors.black54,
+      pageBuilder: (dialogCtx, _, __) => Center(
+        child: Material(
+          color: Colors.transparent,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: LiquidGlassBox(
+              borderRadius: 28,
+              blur: 28,
+              opacity: 0.18,
+              padding: const EdgeInsets.all(22),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.logout_rounded, color: Color(0xFFFB7185), size: 36),
+                  const SizedBox(height: 12),
+                  Text(
+                    widget.tr('logout'),
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 19,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    widget.tr('confirm_logout'),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white.withValues(alpha: 0.72), fontSize: 13.5),
+                  ),
+                  const SizedBox(height: 20),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: LiquidGlassButton(
+                          borderRadius: 16,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          opacity: 0.10,
+                          onTap: () => Navigator.pop(dialogCtx),
+                          child: Text(widget.tr('cancel'), style: const TextStyle(color: Colors.white70)),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: LiquidGlassButton(
+                          borderRadius: 16,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          tint: const Color(0xFFFB7185),
+                          opacity: 0.34,
+                          onTap: () async {
+                            Navigator.pop(dialogCtx);
+                            await AuthService.logout();
+                            if (!mounted) return;
+                            Navigator.pushAndRemoveUntil(
+                              context,
+                              MaterialPageRoute(builder: (_) => const LoginScreen()),
+                              (_) => false,
+                            );
+                          },
+                          child: Text(
+                            widget.tr('logout'),
+                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _sectionLabel(String title) => Padding(
+        padding: const EdgeInsets.only(left: 4, bottom: 10, top: 18),
+        child: Text(
+          title,
+          style: TextStyle(
+            color: Colors.white.withValues(alpha: 0.52),
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 1.1,
+          ),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      physics: const BouncingScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 115),
+      children: [
+        Text(
+          widget.tr('settings_title'),
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 24,
+            fontWeight: FontWeight.bold,
+            letterSpacing: -0.4,
+          ),
+        ),
+        const SizedBox(height: 16),
+        LiquidGlassBox(
+          borderRadius: 24,
+          tint: const Color(0xFF38BDF8),
+          opacity: 0.16,
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              CircleAvatar(
+                radius: 28,
+                backgroundColor: Colors.white.withValues(alpha: 0.14),
+                backgroundImage:
+                    widget.userAvatar.isNotEmpty ? NetworkImage(widget.userAvatar) : null,
+                child: widget.userAvatar.isEmpty
+                    ? const Icon(Icons.person_rounded, color: Colors.white)
+                    : null,
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      widget.userName,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    Text(
+                      widget.userEmail,
+                      style: const TextStyle(color: Colors.white60, fontSize: 13),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        _sectionLabel(widget.tr('security')),
+        LiquidGlassBox(
+          borderRadius: 20,
+          opacity: 0.12,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          child: Row(
+            children: [
+              const Icon(Icons.face_retouching_natural_rounded, color: Color(0xFF38BDF8)),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      "Đăng nhập bằng Face ID",
+                      style: TextStyle(color: Colors.white, fontSize: 15),
+                    ),
+                    Text(
+                      BiometricService.isLinuxDesktop
+                          ? "Bật mở khóa nhanh (hỗ trợ mô phỏng trên Linux)"
+                          : "Mở khóa nhanh bằng Face ID / Sinh trắc học",
+                      style: const TextStyle(color: Colors.white54, fontSize: 11.5),
+                    ),
+                  ],
+                ),
+              ),
+              CupertinoSwitch(
+                value: _faceIdEnabled,
+                activeTrackColor: const Color(0xFF38BDF8),
+                onChanged: _toggleFaceId,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        GestureDetector(
+          onTap: widget.onSetPasswordTap,
+          child: const LiquidGlassBox(
+            borderRadius: 20,
+            opacity: 0.12,
+            padding: EdgeInsets.all(16),
+            child: Row(
+              children: [
+                Icon(Icons.key_rounded, color: Color(0xFF38BDF8)),
+                SizedBox(width: 14),
+                Expanded(
+                  child: Text(
+                    "Đặt / Đổi mật khẩu đã lưu",
+                    style: TextStyle(color: Colors.white, fontSize: 15),
+                  ),
+                ),
+                Icon(Icons.chevron_right_rounded, color: Colors.white54),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        GestureDetector(
+          onTap: _showSavedAccountsSheet,
+          child: LiquidGlassBox(
+            borderRadius: 20,
+            opacity: 0.12,
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                const Icon(Icons.manage_accounts_rounded, color: Color(0xFF34D399)),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        "Tài khoản đã ghi nhớ",
+                        style: TextStyle(color: Colors.white, fontSize: 15),
+                      ),
+                      Text(
+                        "$_savedAccountCount tài khoản được lưu trên thiết bị này",
+                        style: const TextStyle(color: Colors.white54, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(Icons.chevron_right_rounded, color: Colors.white54),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        GestureDetector(
+          onTap: _showServerUrlDialog,
+          child: LiquidGlassBox(
+            borderRadius: 20,
+            opacity: 0.12,
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                const Icon(Icons.dns_rounded, color: Color(0xFF818CF8)),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        "Backend Server URL",
+                        style: TextStyle(color: Colors.white, fontSize: 15),
+                      ),
+                      Text(
+                        Constants.baseUrl,
+                        style: const TextStyle(color: Colors.white54, fontSize: 12),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(Icons.chevron_right_rounded, color: Colors.white54),
+              ],
+            ),
+          ),
+        ),
+        _sectionLabel(widget.tr('general')),
+        LiquidGlassBox(
+          borderRadius: 20,
+          opacity: 0.12,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          child: Row(
+            children: [
+              const Icon(Icons.notifications_rounded, color: Color(0xFF38BDF8)),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Text(
+                  widget.tr('push_notif'),
+                  style: const TextStyle(color: Colors.white, fontSize: 15),
+                ),
+              ),
+              CupertinoSwitch(
+                value: _notifEnabled,
+                activeTrackColor: const Color(0xFF38BDF8),
+                onChanged: (v) => setState(() => _notifEnabled = v),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        LiquidGlassBox(
+          borderRadius: 20,
+          opacity: 0.12,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          child: Row(
+            children: [
+              const Icon(Icons.language_rounded, color: Color(0xFF34D399)),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Text(
+                  widget.tr('language'),
+                  style: const TextStyle(color: Colors.white, fontSize: 15),
+                ),
+              ),
+              Row(
+                children: ['vi', 'en'].map((code) {
+                  final selected = widget.lang == code;
+                  return GestureDetector(
+                    onTap: () => widget.onLanguageChanged(code),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      margin: const EdgeInsets.only(left: 6),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        color: selected
+                            ? const Color(0xFF38BDF8).withValues(alpha: 0.30)
+                            : Colors.white.withValues(alpha: 0.08),
+                        border: Border.all(
+                          color: selected
+                              ? const Color(0xFF38BDF8)
+                              : Colors.white.withValues(alpha: 0.16),
+                        ),
+                      ),
+                      child: Text(
+                        code.toUpperCase(),
+                        style: TextStyle(
+                          color: selected ? Colors.white : Colors.white60,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        LiquidGlassBox(
+          borderRadius: 20,
+          opacity: 0.12,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          child: Row(
+            children: [
+              const Icon(Icons.dark_mode_rounded, color: Color(0xFFFBBF24)),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Text(
+                  widget.tr('theme'),
+                  style: const TextStyle(color: Colors.white, fontSize: 15),
+                ),
+              ),
+              CupertinoSwitch(
+                value: widget.isDarkMode,
+                activeTrackColor: const Color(0xFF38BDF8),
+                onChanged: widget.onThemeChanged,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 24),
+        LiquidGlassButton(
+          tint: const Color(0xFFFB7185),
+          opacity: 0.26,
+          onTap: _confirmLogout,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(Icons.logout_rounded, color: Colors.white, size: 19),
+              const SizedBox(width: 8),
+              Text(
+                widget.tr('logout'),
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

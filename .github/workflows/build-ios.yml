@@ -26,13 +26,26 @@ jobs:
             flutter create --platforms=ios --org com.smarthome .
           fi
 
-      - name: Allow HTTP for local FastAPI server
+      - name: Configure iOS Info.plist permissions (HTTP, Face ID, Voice, Browser)
         run: |
           PLIST="ios/Runner/Info.plist"
           if [ -f "$PLIST" ]; then
             /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$PLIST" 2>/dev/null || true
             /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$PLIST" 2>/dev/null || \
               /usr/libexec/PlistBuddy -c "Set :NSAppTransportSecurity:NSAllowsArbitraryLoads true" "$PLIST"
+
+            /usr/libexec/PlistBuddy -c "Add :NSFaceIDUsageDescription string 'Sử dụng Face ID để đăng nhập nhanh và bảo mật tài khoản AIoT SmartHome.'" "$PLIST" 2>/dev/null || \
+              /usr/libexec/PlistBuddy -c "Set :NSFaceIDUsageDescription 'Sử dụng Face ID để đăng nhập nhanh và bảo mật tài khoản AIoT SmartHome.'" "$PLIST"
+
+            /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string 'Sử dụng Micro để điều khiển nhà thông minh bằng giọng nói.'" "$PLIST" 2>/dev/null || \
+              /usr/libexec/PlistBuddy -c "Set :NSMicrophoneUsageDescription 'Sử dụng Micro để điều khiển nhà thông minh bằng giọng nói.'" "$PLIST"
+
+            /usr/libexec/PlistBuddy -c "Add :NSSpeechRecognitionUsageDescription string 'Nhận diện giọng nói tiếng Việt cho trợ lý AI SmartHome.'" "$PLIST" 2>/dev/null || \
+              /usr/libexec/PlistBuddy -c "Set :NSSpeechRecognitionUsageDescription 'Nhận diện giọng nói tiếng Việt cho trợ lý AI SmartHome.'" "$PLIST"
+
+            /usr/libexec/PlistBuddy -c "Add :LSApplicationQueriesSchemes array" "$PLIST" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :LSApplicationQueriesSchemes:0 string https" "$PLIST" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :LSApplicationQueriesSchemes:1 string http" "$PLIST" 2>/dev/null || true
           fi
 
       - name: Install dependencies
