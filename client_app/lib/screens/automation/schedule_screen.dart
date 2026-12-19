@@ -787,10 +787,10 @@ class _AutomationTabState extends State<AutomationTab> {
                     ],
                   ),
                   const SizedBox(height: 3),
-                  RichText(
+                  Text.rich(
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    text: TextSpan(
+                    TextSpan(
                       children: [
                         TextSpan(
                           text: "${item['name']} • ",

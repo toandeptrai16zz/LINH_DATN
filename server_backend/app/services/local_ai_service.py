@@ -22,6 +22,41 @@ from app.core.database import db
 from app.services.context_service import get_vietnam_time_context, get_outdoor_weather
 
 
+def fix_vietnamese_asr(text: str) -> str:
+    """
+    Hiệu đính thông minh các lỗi nhận diện giọng nói (STT) phổ biến trên iOS/Android tiếng Việt:
+    - Sửa lỗi nhầm thanh điệu trong ngữ cảnh điều khiển thiết bị ('bật đen' -> 'bật đèn', 'bắt đèn' -> 'bật đèn', 'phòng cách' -> 'phòng khách'...)
+    - Sửa ngược lại trong ngữ cảnh màu sắc/đồ ăn ('đường đèn' -> 'đường đen', 'cà phê đèn' -> 'cà phê đen', 'áo đèn' -> 'áo đen'...)
+    """
+    if not text:
+        return ""
+    s = text.strip()
+
+    # 1. Ngữ cảnh đồ ăn / màu sắc / đời thường: chắc chắn là "đen", KHÔNG phải "đèn"
+    non_lamp_rules = [
+        (r"(?i)\b(đường|cà\s*phê|cafe|trà\s*sữa|màu|áo|quần|tóc|mắt|da|giày|mũ|mèo|chó|bảng|đêm|xui|số|hơi|quá|rất|bị)\s+đèn\b", r"\1 đen"),
+        (r"(?i)\bđèn\s+(thui|xì|kịt|nhánh|tuyền|đủ|hủi|lắm)\b", r"đen \1"),
+    ]
+    for pat, repl in non_lamp_rules:
+        s = re.sub(pat, repl, s)
+
+    # 2. Ngữ cảnh điều khiển thiết bị SmartHome: sửa lỗi nghe nhầm từ STT
+    control_rules = [
+        (r"(?i)\b(bắt|bất|bận|bậc)\s+(đèn|đen|đền|quạt|quát|điều\s*hòa|máy\s*lạnh)\b", r"bật \2"),
+        (r"(?i)\b(tất|tác|tắc|tát)\s+(đèn|đen|đền|quạt|quát|điều\s*hòa|máy\s*lạnh|hết|tất\s*cả)\b", r"tắt \2"),
+        (r"(?i)\b(bật|mở|tắt|ngắt|sáng|hết|cái|chiếc|bóng)\s+(đen|đền|đêm)\b", r"\1 đèn"),
+        (r"(?i)\b(đen|đền)\s+(phòng|ngủ|khách|bếp|ban\s*công|cổng|sân|số\s*\d+|1|2|3|4)\b", r"đèn \2"),
+        (r"(?i)\b(bật|mở|tắt|ngắt)\s+(quát|quặt|quất)\b", r"\1 quạt"),
+        (r"(?i)\bphòng\s+(cách|khác|khát)\b", "phòng khách"),
+        (r"(?i)\bphòng\s+(ngũ|ngu|ngừ)\b", "phòng ngủ"),
+        (r"(?i)\bmáy\s+lanh\b", "máy lạnh"),
+    ]
+    for pat, repl in control_rules:
+        s = re.sub(pat, repl, s)
+
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def normalize_vi(text: str) -> str:
     """Chuẩn hóa tiếng Việt về chữ thường không dấu, giữ chữ và số."""
     if not text:
@@ -438,18 +473,14 @@ class LocalSmartHomeAI:
                 weather_ctx["summary"] if weather_ctx else "Chưa cập nhật thời tiết ngoài trời"
             )
             prompt = (
-                f"Bạn là {assistant_name}, trợ lý nhà thông minh nói tiếng Việt tự nhiên, ấm áp và thông minh như một người bạn thân.\n"
-                f"Hiện tại: {time_str}.\n"
-                f"Ngoài trời: {weather_str}\n"
-                f"Trong nhà: {sensor_str}.\n"
-                "Thiết bị hiện có:\n"
-                + ("\n".join(dev_lines) if dev_lines else "Chưa có thiết bị nào")
-                + "\n\nNGUYÊN TẮC:\n"
-                f"1. Nói tiếng Việt đời thường, tự nhiên, gần gũi (xưng 'mình' gọi 'bạn'), KHÔNG bao giờ tự gọi tên '{assistant_name}' như đang gọi người dùng, KHÔNG dịch thô kiểu máy, KHÔNG dùng emoji hay ký tự đặc biệt.\n"
-                "2. Luôn nhớ mạch trò chuyện phía trước để đối đáp liền mạch, có cảm xúc khi bạn ấy tâm sự hay tán gẫu. Trả lời gọn gàng 1 đến 3 câu để đọc thành tiếng thật hay.\n"
-                "3. CHỈ điền `device_id` và `action` (true/false) khi có yêu cầu bật/tắt thiết bị trong danh sách; nếu chỉ trò chuyện, hỏi giờ, hỏi thời tiết hoặc trạng thái thì để `device_id`: [] và `action`: null.\n"
-                'Ví dụ: "tối quá bật đèn phòng khách đi" -> {"device_id":["led_1"],"action":true,"reply":"Mình bật đèn phòng khách lên cho sáng rồi nhé."}\n'
-                'Ví dụ: "hôm nay mệt quá" -> {"device_id":[],"action":null,"reply":"Thương ghê, hôm nay có chuyện gì làm bạn mệt thế, kể mình nghe đi."}'
+                f"Bạn là {assistant_name}, trợ lý nhà thông minh nói tiếng Việt tự nhiên, thông minh như bạn thân.\n"
+                f"Hiện tại: {time_str}. Ngoài trời: {weather_str} Trong nhà: {sensor_str}.\n"
+                "Thiết bị:\n"
+                + ("\n".join(dev_lines) if dev_lines else "Trống")
+                + "\n\nQUY TẮC:\n"
+                f"1. Đầu vào lấy từ nhận diện giọng nói nên có thể sai dấu hoặc nhầm âm (vd: 'đen' với 'đèn', 'bắt' với 'bật', 'cách' với 'khách'). Hãy tự hiểu đúng theo ngữ cảnh, KHÔNG bắt lỗi chính tả.\n"
+                f"2. Nói tiếng Việt ngắn gọn (1-2 câu), tự nhiên, ấm áp, xưng 'mình'-'bạn', KHÔNG tự gọi tên '{assistant_name}', KHÔNG dùng emoji.\n"
+                "3. CHỈ điền device_id & action (true/false) khi thực sự có yêu cầu bật/tắt thiết bị; tán gẫu/hỏi giờ/hỏi thời tiết thì để device_id: [], action: null."
             )
 
             history = await self._load_history(session_id)
@@ -457,7 +488,7 @@ class LocalSmartHomeAI:
             messages.extend(history)
             messages.append({"role": "user", "content": message})
 
-            async with httpx.AsyncClient(timeout=20.0) as client:
+            async with httpx.AsyncClient(timeout=14.0) as client:
                 res = await client.post(
                     f"{settings.OLLAMA_URL.rstrip('/')}/api/chat",
                     json={
@@ -474,11 +505,11 @@ class LocalSmartHomeAI:
                         },
                         "keep_alive": "60m",
                         "options": {
-                            "temperature": 0.55,
+                            "temperature": 0.5,
                             "top_p": 0.9,
                             "repeat_penalty": 1.12,
-                            "num_ctx": 4096,
-                            "num_predict": 200,
+                            "num_ctx": 3072,
+                            "num_predict": 115,
                         },
                         "messages": messages,
                     },
@@ -502,12 +533,53 @@ class LocalSmartHomeAI:
         assistant_name: str = "Nova",
         session_id: str = "default",
     ) -> dict[str, Any]:
+        # Bước 0: Tự hiệu đính lỗi nhận diện giọng nói tiếng Việt (đen <-> đèn, bắt <-> bật...)
+        corrected_msg = fix_vietnamese_asr(message)
         time_ctx = get_vietnam_time_context()
         weather_ctx = await get_outdoor_weather()
 
-        # 1. Ưu tiên Local LLM (Ollama Qwen2.5-3B trên GPU) để trò chuyện tự nhiên + nhớ ngữ cảnh
+        norm = normalize_vi(corrected_msg)
+        raw_intent, conf = self.intent_model.predict(norm)
+        intent = self._override_intent_by_strong_signals(norm, raw_intent)
+        word_count = len(norm.split())
+
+        # Fast-Path siêu tốc (<20ms) cho lệnh bật/tắt trực tiếp ngắn gọn & hỏi giờ/thời tiết rõ ràng
+        if word_count <= 8 and intent in ("turn_on", "turn_off"):
+            matched = self._match_devices(norm, all_devices)
+            if matched:
+                action = intent == "turn_on"
+                ids = [d["device_id"] for d in matched]
+                names = ", ".join(d.get("name", d["device_id"]) for d in matched)
+                reply = (
+                    random.choice([
+                        f"Mình bật {names} lên rồi nhé.",
+                        f"Okê, {names} đã bật sẵn sàng rồi nè.",
+                        f"Đã bật {names} cho bạn rồi nha.",
+                    ])
+                    if action
+                    else random.choice([
+                        f"Mình tắt {names} rồi nhé.",
+                        f"Okê, đã tắt {names} giúp bạn rồi nha.",
+                        f"Xong rồi, {names} đã tắt hoàn toàn nè.",
+                    ])
+                )
+                await self._push_history(session_id, corrected_msg, reply)
+                return {
+                    "device_id": ids,
+                    "action": action,
+                    "reply": reply,
+                    "engine": "fast_nlu",
+                    "intent": intent,
+                }
+
+        if word_count <= 9 and intent == "query_time":
+            reply = f"Bây giờ là {time_ctx['time']} {time_ctx['period']}, hôm nay là {time_ctx['weekday']} ngày {time_ctx['date']} nha."
+            await self._push_history(session_id, corrected_msg, reply)
+            return {"device_id": [], "action": None, "reply": reply, "engine": "fast_nlu", "intent": intent}
+
+        # 1. Local LLM (Ollama Qwen2.5-3B trên GPU) cho hội thoại tự nhiên, câu phức tạp & ngữ cảnh dài
         ollama_res = await self._try_ollama(
-            message,
+            corrected_msg,
             all_devices,
             sensor,
             assistant_name=assistant_name,
@@ -522,24 +594,15 @@ class LocalSmartHomeAI:
                 llm_ids = [llm_ids] if llm_ids != "none" else []
             llm_ids = [i for i in llm_ids if i in valid_ids]
 
-            norm_check = normalize_vi(message)
-            raw_i, _ = self.intent_model.predict(norm_check)
-            det_i = self._override_intent_by_strong_signals(norm_check, raw_i)
-            control_intents = {
-                "turn_on",
-                "turn_off",
-                "comfort_hot",
-                "comfort_cold",
-                "comfort_dark",
-                "scene_sleep",
-                "scene_leave",
-                "scene_home",
-            }
+            norm_check = norm
+            det_i = intent
             control_keywords = {
-                "bat", "mo", "tat", "ngat", "on", "off", "dong",
-                "nong", "lanh", "toi", "di ngu", "ra ngoai", "ve nha",
+                "bat", "mo", "tat", "ngat", "dong", "sang len",
+                "nong", "oi buc", "nuc", "lanh", "ret", "toi qua", "toi om", "toi thui",
+                "di ngu", "ngu ngon", "ra ngoai", "ra khoi nha", "ve nha",
+                "turn on", "turn off", "switch on", "switch off", "good night",
             }
-            has_control_signal = (det_i in control_intents) or any(
+            has_control_signal = any(
                 re.search(rf"\b{re.escape(k)}\b", norm_check) for k in control_keywords
             )
 
@@ -562,26 +625,17 @@ class LocalSmartHomeAI:
                             ollama_res["device_id"] = [d["device_id"] for d in matched]
                             ollama_res["action"] = fallback_action
 
-            await self._push_history(session_id, message, str(ollama_res.get("reply", "")))
+            await self._push_history(session_id, corrected_msg, str(ollama_res.get("reply", "")))
             return ollama_res
 
         # 2. Fallback: Local SmartHome NLU (khi chưa bật Ollama)
-        norm = normalize_vi(message)
-        raw_intent, conf = self.intent_model.predict(norm)
-        intent = self._override_intent_by_strong_signals(norm, raw_intent)
-
-        if intent == "query_time":
-            reply = f"Bây giờ là {time_ctx['time']} {time_ctx['period']}, hôm nay là {time_ctx['weekday']} ngày {time_ctx['date']} nha."
-            await self._push_history(session_id, message, reply)
-            return {"device_id": [], "action": None, "reply": reply, "engine": "local_ai", "intent": intent}
-
         if intent == "query_weather":
             reply = (
                 weather_ctx["summary"]
                 if weather_ctx
                 else "Mình tạm chưa kết nối được trạm thời tiết ngoài trời, bạn thử lại sau chút nhé."
             )
-            await self._push_history(session_id, message, reply)
+            await self._push_history(session_id, corrected_msg, reply)
             return {"device_id": [], "action": None, "reply": reply, "engine": "local_ai", "intent": intent}
 
         # --- Hỏi cảm biến nhiệt độ / độ ẩm ---

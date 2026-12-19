@@ -1,8 +1,8 @@
 """
-Natural & Neural Vietnamese TTS Service - KHÔNG cần API Key.
-- Patch IPv4 cho aiohttp để Microsoft Edge Neural TTS (Hoài My / Nam Minh) kết nối nhanh & ổn định trên Linux.
-- Cơ chế chống gọi trùng (_INFLIGHT) + pre-warm từ /ai/chat + LRU cache 128 câu.
-- Fallback tự động: Edge Neural -> Google Tiếng Việt -> Piper Neural Offline.
+Natural & Fast Vietnamese TTS Service - KHÔNG cần API Key.
+- Chế độ mặc định `smart_vi` (Nhanh & Tự nhiên): chạy song song Edge Neural (Hoài My) và Google Tiếng Việt;
+  nếu Hoài My Neural trả về kịp trong 3.0s thì dùng giọng Neural đỉnh nhất, ngược lại trả ngay giọng Google (~1.2s) -> KHÔNG bao giờ phải chờ 10 giây!
+- Hỗ trợ pre-warm ngay khi /ai/chat sinh xong câu trả lời + chống gọi trùng (_INFLIGHT) + LRU cache 128 câu.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from typing import Tuple
 
 import aiohttp
 
-# Ép aiohttp dùng IPv4 để tránh timeout IPv6 trên Ubuntu khi gọi Edge Neural TTS
+# Ép aiohttp dùng IPv4 để tránh treo DNS IPv6 trên Ubuntu
 _orig_tcp_init = aiohttp.TCPConnector.__init__
 
 
@@ -37,12 +37,11 @@ _INFLIGHT: dict[tuple[str, str], asyncio.Task] = {}
 
 
 def _clean_text_for_speech(text: str) -> str:
-    """Làm sạch ký tự markdown/emoji để giọng đọc Neural mượt và tự nhiên nhất."""
     cleaned = re.sub(r"[*_`#~|\[\]]", " ", text)
     cleaned = "".join(ch for ch in cleaned if ord(ch) <= 0x2FFF or ch in "°℃%")
     cleaned = cleaned.replace("°C", " độ C").replace("℃", " độ C").replace("%", " phần trăm")
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    return cleaned[:420]
+    return cleaned[:380]
 
 
 def _cache_get(key: tuple[str, str]) -> Tuple[bytes, str] | None:
@@ -70,7 +69,7 @@ async def _synth_piper(text: str) -> Tuple[bytes, str] | None:
             "--output_file",
             "-",
             "--length_scale",
-            "0.94",
+            "0.93",
             "--noise_scale",
             "0.55",
             stdin=asyncio.subprocess.PIPE,
@@ -80,7 +79,7 @@ async def _synth_piper(text: str) -> Tuple[bytes, str] | None:
         )
         stdout, _ = await asyncio.wait_for(
             proc.communicate(input=(text + "\n").encode("utf-8")),
-            timeout=10.0,
+            timeout=6.0,
         )
         if proc.returncode == 0 and len(stdout) > 44:
             return stdout, "audio/wav"
@@ -99,7 +98,7 @@ async def _synth_gtts(text: str) -> Tuple[bytes, str] | None:
 
     try:
         loop = asyncio.get_running_loop()
-        data = await asyncio.wait_for(loop.run_in_executor(None, _run), timeout=8.0)
+        data = await asyncio.wait_for(loop.run_in_executor(None, _run), timeout=5.0)
         if data:
             return data, "audio/mpeg"
     except Exception as e:
@@ -107,49 +106,59 @@ async def _synth_gtts(text: str) -> Tuple[bytes, str] | None:
     return None
 
 
-async def _synth_edge(text: str, voice_name: str) -> Tuple[bytes, str] | None:
-    import edge_tts
+async def _synth_edge(text: str, voice_name: str, timeout: float = 3.2) -> Tuple[bytes, str] | None:
+    try:
+        import edge_tts
 
-    for attempt in range(2):
-        try:
-            async def _collect() -> bytes:
-                comm = edge_tts.Communicate(text, voice_name, rate="+6%")
-                chunks = bytearray()
-                async for chunk in comm.stream():
-                    if chunk["type"] == "audio":
-                        chunks.extend(chunk["data"])
-                return bytes(chunks)
+        async def _collect() -> bytes:
+            comm = edge_tts.Communicate(text, voice_name, rate="+7%")
+            chunks = bytearray()
+            async for chunk in comm.stream():
+                if chunk["type"] == "audio":
+                    chunks.extend(chunk["data"])
+            return bytes(chunks)
 
-            data = await asyncio.wait_for(_collect(), timeout=11.0)
-            if data:
-                return data, "audio/mpeg"
-        except Exception as e:
-            print(f"⚠️ Edge TTS ({voice_name}, lần {attempt + 1}) lỗi: {e}")
-            if attempt == 0:
-                await asyncio.sleep(0.25)
+        data = await asyncio.wait_for(_collect(), timeout=timeout)
+        if data:
+            return data, "audio/mpeg"
+    except Exception:
+        pass
     return None
+
+
+async def _synth_fast_neural(text: str, edge_voice: str) -> Tuple[bytes, str] | None:
+    """
+    Chạy song song Edge Neural + gTTS:
+    - Nếu Edge Neural xong trong <= 2.2s -> ưu tiên giọng Neural cực mượt.
+    - Nếu mạng tới Microsoft chậm hơn 2.2s -> trả luôn gTTS (~1.2s), không để user phải chờ lâu!
+    """
+    edge_task = asyncio.create_task(_synth_edge(text, edge_voice, timeout=2.2))
+    gtts_task = asyncio.create_task(_synth_gtts(text))
+
+    edge_res = await edge_task
+    if edge_res:
+        gtts_task.cancel()
+        return edge_res
+
+    gtts_res = await gtts_task
+    if gtts_res:
+        return gtts_res
+
+    return await _synth_piper(text)
 
 
 async def _do_synthesize(cleaned: str, voice_key: str) -> Tuple[bytes, str] | None:
     result: Tuple[bytes, str] | None = None
 
     if voice_key == "edge_male":
-        result = (
-            await _synth_edge(cleaned, "vi-VN-NamMinhNeural")
-            or await _synth_gtts(cleaned)
-            or await _synth_piper(cleaned)
-        )
+        result = await _synth_fast_neural(cleaned, "vi-VN-NamMinhNeural")
     elif voice_key == "piper_vi":
         result = await _synth_piper(cleaned) or await _synth_gtts(cleaned)
     elif voice_key == "google_vi":
         result = await _synth_gtts(cleaned) or await _synth_piper(cleaned)
     else:
-        # Mặc định: edge_female (Hoài My Neural - giọng tiếng Việt tự nhiên & truyền cảm nhất)
-        result = (
-            await _synth_edge(cleaned, "vi-VN-HoaiMyNeural")
-            or await _synth_gtts(cleaned)
-            or await _synth_piper(cleaned)
-        )
+        # edge_female / smart_vi: ưu tiên Hoài My Neural (<=3s), tự chuyển gTTS (~1.2s) nếu chậm
+        result = await _synth_fast_neural(cleaned, "vi-VN-HoaiMyNeural")
 
     if result:
         _cache_put((voice_key, cleaned), result)
@@ -157,10 +166,6 @@ async def _do_synthesize(cleaned: str, voice_key: str) -> Tuple[bytes, str] | No
 
 
 async def synthesize_speech(text: str, voice: str = "edge_female") -> Tuple[bytes, str] | None:
-    """
-    Trả về (audio_bytes, mime_type).
-    Tự dùng lại task đang chạy nếu /ai/chat đã pre-warm trước đó.
-    """
     cleaned = _clean_text_for_speech(text)
     if not cleaned:
         return None
@@ -185,7 +190,6 @@ async def synthesize_speech(text: str, voice: str = "edge_female") -> Tuple[byte
 
 
 def prewarm_speech(text: str, voice: str = "edge_female") -> None:
-    """Khởi chạy tổng hợp giọng đọc nền ngay khi AI vừa sinh xong reply để giảm độ trễ cảm nhận."""
     cleaned = _clean_text_for_speech(text)
     if not cleaned:
         return

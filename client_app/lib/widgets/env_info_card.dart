@@ -64,8 +64,8 @@ class EnvInfoCard extends StatelessWidget {
             style: TextStyle(color: Colors.white.withValues(alpha: 0.65), fontSize: 12.5),
           ),
           const SizedBox(height: 4),
-          RichText(
-            text: TextSpan(
+          Text.rich(
+            TextSpan(
               children: [
                 TextSpan(
                   text: value,

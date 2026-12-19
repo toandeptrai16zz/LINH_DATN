@@ -511,38 +511,45 @@ class _DashboardScreenState extends State<DashboardScreen> {
             HapticFeedback.mediumImpact();
           }
           _pendingWakeCommand = hit.remainingCommand;
+          final hasCmd = hit.remainingCommand.trim().isNotEmpty;
 
           if (mounted) {
             setState(() {
               _showAiPanel = true;
-              _spokenText = hit.remainingCommand.isNotEmpty
-                  ? hit.remainingCommand
-                  : "Hey $_assistantName...";
+              _spokenText = hasCmd ? hit.remainingCommand : "";
+              if (!hasCmd) {
+                _aiReply = "$_assistantName đang nghe, bạn cứ nói đi...";
+              }
             });
           }
 
-          // Chờ 850ms sau từ cuối cùng để không cắt ngang câu nói liền mạch
+          // Giữ NGUYÊN 1 luồng mic duy nhất (không tắt/mở lại gây mất chữ đầu):
+          // - Đã có câu lệnh sau "Hey Nova": chờ 900ms im lặng rồi gửi luôn
+          // - Mới gọi "Hey Nova" chưa nói tiếp: chờ tối đa 4.5s trên cùng luồng mic
           _wakeDebounceTimer?.cancel();
-          if (val.finalResult) {
+          if (val.finalResult && hasCmd) {
             final pending = _pendingWakeCommand;
             _wakeHitPending = false;
             _pendingWakeCommand = "";
             _commitWakeWordTrigger(pending);
           } else {
-            _wakeDebounceTimer = Timer(const Duration(milliseconds: 850), () {
-              if (myGen != _speechSessionGen || !mounted || !_wakeHitPending) return;
-              final pending = _pendingWakeCommand;
-              _wakeHitPending = false;
-              _pendingWakeCommand = "";
-              _commitWakeWordTrigger(pending);
-            });
+            _wakeDebounceTimer = Timer(
+              Duration(milliseconds: hasCmd ? 900 : 4500),
+              () {
+                if (myGen != _speechSessionGen || !mounted || !_wakeHitPending) return;
+                final pending = _pendingWakeCommand;
+                _wakeHitPending = false;
+                _pendingWakeCommand = "";
+                _commitWakeWordTrigger(pending);
+              },
+            );
           }
         },
         localeId: _targetLocaleId,
         onDevice: false,
         listenMode: stt.ListenMode.dictation,
-        pauseFor: const Duration(seconds: 4),
-        listenFor: const Duration(seconds: 30),
+        pauseFor: const Duration(seconds: 6),
+        listenFor: const Duration(seconds: 55),
         partialResults: true,
         cancelOnError: true,
       );
@@ -567,21 +574,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
     try {
       await _speech.stop();
     } catch (_) {}
-    await Future.delayed(const Duration(milliseconds: 160));
     if (!mounted) return;
 
     final trimmed = inlineCommand.trim();
     if (trimmed.isNotEmpty) {
       await _processVoiceCommand(trimmed);
-    } else {
-      // Mở mic nghe ngay lập tức (không chờ TTS mạng làm trễ lời người dùng)
-      if (mounted) {
-        setState(() {
-          _spokenText = "";
-          _aiReply = "$_assistantName nghe đây, bạn nói đi...";
-        });
-      }
-      await _startActiveListening();
+    } else if (_wakeWordEnabled) {
+      // Hết 4.5s không nói gì thêm -> quay lại trạng thái chờ nhẹ nhàng
+      _scheduleWakeWordRestart(delayMs: 350);
     }
   }
 
