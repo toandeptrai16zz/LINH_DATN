@@ -1,38 +1,113 @@
-from fastapi import APIRouter, HTTPException, Body
-from typing import List
-from datetime import datetime
-import json
+from fastapi import APIRouter, HTTPException, Body, Depends, BackgroundTasks, Request, Query
+from fastapi.responses import HTMLResponse
+from typing import Optional
+from datetime import datetime, timedelta
+from urllib.parse import urlparse
+from bson import ObjectId
+import secrets
 
 from app.core.database import db
 from app.core.config import settings
+from app.core.security import get_optional_user_email, require_user_email
 from app.services.mqtt_service import mqtt
 from app.services.websocket_manager import ws_manager
+from app.services.email_service import send_device_share_invite_sync, ROLE_LABELS_VI
+from app.services.device_control_service import (
+    FIRMWARE_DEVICE_IDS,
+    AC_DEFAULT_TEMP,
+    AC_MODES,
+    AC_FAN_SPEEDS,
+    IR_PROTOCOLS,
+    VALID_SHARE_ROLES,
+    clamp_ac_temp,
+    default_ir_config,
+    normalize_device_doc,
+    get_accessible_devices_for_user,
+    assert_device_permission,
+    apply_device_control,
+)
 
 router = APIRouter()
 
-FIRMWARE_DEVICE_IDS = ["led_1", "led_2", "fan_1", "den_ngu", "den_phong_khach"]
+
+def _resolve_public_base_url(request: Request) -> str:
+    """Ưu tiên domain công khai (ngrok / x-forwarded-host) để link trong Gmail mở được từ điện thoại."""
+    forwarded_host = request.headers.get("x-forwarded-host") or request.headers.get("host")
+    forwarded_proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    if forwarded_host and not forwarded_host.startswith(("127.0.0.1", "localhost")):
+        return f"{forwarded_proto}://{forwarded_host}".rstrip("/")
+    if settings.GOOGLE_REDIRECT_URI:
+        parsed = urlparse(settings.GOOGLE_REDIRECT_URI)
+        if parsed.scheme and parsed.netloc and "localhost" not in parsed.netloc and "127.0.0.1" not in parsed.netloc:
+            return f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+    return str(request.base_url).rstrip("/")
+
+
+def _share_result_html(title: str, subtitle: str, ok: bool = True) -> HTMLResponse:
+    accent = "#34D399" if ok else "#FB7185"
+    icon = "✓" if ok else "✕"
+    return HTMLResponse(f"""
+    <!DOCTYPE html>
+    <html lang="vi">
+    <head>
+      <meta charset="UTF-8" />
+      <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <title>{title}</title>
+      <style>
+        body {{
+          margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+          font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', sans-serif;
+          background: radial-gradient(circle at 20% 20%, #1e3a8a, #090d16 65%),
+                      radial-gradient(circle at 80% 80%, #4c1d95, #090d16 60%);
+          color: #fff;
+        }}
+        .glass {{
+          padding: 36px 30px; border-radius: 28px; text-align: center; max-width: 380px; margin: 0 20px;
+          background: linear-gradient(135deg, rgba(255,255,255,0.18), rgba(255,255,255,0.05));
+          backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px);
+          border: 1px solid rgba(255,255,255,0.28);
+          box-shadow: 0 24px 60px rgba(0,0,0,0.45);
+        }}
+        .badge {{
+          width: 64px; height: 64px; margin: 0 auto 18px; border-radius: 50%;
+          display: flex; align-items: center; justify-content: center;
+          font-size: 30px; font-weight: 700; color: {accent};
+          background: rgba(255,255,255,0.1); border: 1px solid {accent};
+        }}
+        h2 {{ margin: 0 0 10px; font-size: 22px; }}
+        p {{ margin: 0; color: rgba(255,255,255,0.78); line-height: 1.55; font-size: 14px; }}
+      </style>
+    </head>
+    <body>
+      <div class="glass">
+        <div class="badge">{icon}</div>
+        <h2>{title}</h2>
+        <p>{subtitle}</p>
+      </div>
+    </body>
+    </html>
+    """)
+
+
+# ============================================================
+# 1. DEVICE REGISTRY & PIN / IR METADATA
+# ============================================================
 
 @router.get("/devices")
-async def get_all_devices():
-    collection = db.db["devices"]
-    devices = await collection.find({}, {"_id": 0}).to_list(100)
-    for d in devices:
-        d["has_firmware"] = d["device_id"] in FIRMWARE_DEVICE_IDS or d.get("gpio_pin") is not None
-        if d.get("gpio_pin") is not None:
-            for label, pin in settings.ESP32_PIN_MAP.items():
-                if pin == d["gpio_pin"]:
-                    d["pin_label"] = label
-                    break
-    return devices
+async def get_all_devices(
+    user_email: Optional[str] = Depends(get_optional_user_email),
+):
+    return await get_accessible_devices_for_user(user_email)
+
 
 @router.get("/devices/available-pins")
 async def get_available_pins():
     collection = db.db["devices"]
     used_pins = await collection.distinct("gpio_pin")
     used_pins = [p for p in used_pins if p is not None]
-    
+
     # Các chân cứng (Hardware Pins) đã gắn cảm biến/nút
-    hardcoded_pins = [5, 4, 0, 2] # D1, D2, D3(Nút 1), D4(Nút 2)
+    hardcoded_pins = [5, 4, 0, 2]  # D1, D2, D3(Nút 1), D4(Nút 2)
 
     available = []
     for label, pin in settings.ESP32_PIN_MAP.items():
@@ -41,100 +116,709 @@ async def get_available_pins():
         available.append({
             "label": label,
             "pin": pin,
-            "is_used": is_used_by_db or is_hardcoded
+            "is_used": is_used_by_db or is_hardcoded,
         })
     return available
 
+
+@router.get("/devices/ir/protocols")
+async def get_ir_protocols():
+    return {
+        "protocols": IR_PROTOCOLS,
+        "modes": AC_MODES,
+        "fan_speeds": AC_FAN_SPEEDS,
+        "min_temp": 16,
+        "max_temp": 30,
+        "mqtt_topic": "smarthome/esp/ir/control",
+    }
+
+
 @router.post("/devices")
-async def create_device(data: dict = Body(...)):
-    device_id = data.get("device_id")
-    if not device_id: raise HTTPException(status_code=400, detail="Thiếu device_id")
-    
+async def create_device(
+    data: dict = Body(...),
+    user_email: Optional[str] = Depends(get_optional_user_email),
+):
+    device_id = str(data.get("device_id", "")).strip()
+    if not device_id:
+        raise HTTPException(status_code=400, detail="Thiếu device_id")
+
     collection = db.db["devices"]
     existing = await collection.find_one({"device_id": device_id})
-    if existing: raise HTTPException(status_code=409, detail="Đã tồn tại")
-    
+    if existing:
+        raise HTTPException(status_code=409, detail="Device ID đã tồn tại")
+
     now = datetime.utcnow()
+    dev_type = str(data.get("type", "unknown")).strip().lower()
+    is_ac = dev_type == "ac"
+
     new_device = {
         "device_id": device_id,
         "name": data.get("name", f"Device {device_id}"),
-        "type": data.get("type", "unknown"),
+        "type": dev_type,
         "room": data.get("room", ""),
         "icon": data.get("icon", "devices"),
         "gpio_pin": data.get("gpio_pin"),
-        "is_inverted": data.get("is_inverted", False),
+        "is_inverted": bool(data.get("is_inverted", False)),
         "status": False,
-        "value": 0.0,
+        "value": float(clamp_ac_temp(data.get("temperature", AC_DEFAULT_TEMP))) if is_ac else 0.0,
         "created_at": now,
         "updated_at": now,
     }
-    
+    if user_email:
+        new_device["owner_email"] = user_email
+
+    if is_ac:
+        temp = clamp_ac_temp(data.get("temperature", AC_DEFAULT_TEMP))
+        ir_cfg = data.get("ir_config") if isinstance(data.get("ir_config"), dict) else default_ir_config("ac")
+        if data.get("ir_protocol"):
+            ir_cfg["protocol"] = str(data["ir_protocol"]).upper()
+        if data.get("ir_node_id"):
+            ir_cfg["ir_node_id"] = str(data["ir_node_id"]).strip()
+        new_device.update({
+            "temperature": temp,
+            "value": float(temp),
+            "ac_mode": data.get("ac_mode") if data.get("ac_mode") in AC_MODES else "cool",
+            "fan_speed": data.get("fan_speed") if data.get("fan_speed") in AC_FAN_SPEEDS else "auto",
+            "swing": bool(data.get("swing", False)),
+            "ir_config": ir_cfg,
+        })
+
     await collection.insert_one(new_device.copy())
-    new_device.pop("_id", None)
-    
+    normalized = normalize_device_doc(new_device, user_email=user_email)
+
     await ws_manager.broadcast({
         "event": "device_added",
-        "data": {**new_device, "created_at": str(now), "updated_at": str(now)}
+        "data": {**normalized, "created_at": str(now), "updated_at": str(now)},
     })
-    return {"message": "Thêm thành công", "data": new_device}
+    return {"message": "Thêm thành công", "data": normalized}
+
 
 @router.put("/devices/{device_id}")
-async def update_device_info(device_id: str, data: dict = Body(...)):
+async def update_device_info(
+    device_id: str,
+    data: dict = Body(...),
+    user_email: Optional[str] = Depends(get_optional_user_email),
+):
     collection = db.db["devices"]
+    device = await collection.find_one({"device_id": device_id})
+    if not device:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thiết bị")
+
+    await assert_device_permission(device, user_email, {"owner", "admin"})
+
     update_fields = {}
-    for field in ["name", "room", "type", "icon", "is_inverted", "gpio_pin"]:
+    for field in ["name", "room", "type", "icon", "is_inverted", "gpio_pin", "ir_config"]:
         if field in data:
             update_fields[field] = data[field]
-    
+
+    if "ir_protocol" in data or "ir_node_id" in data:
+        existing_ir = device.get("ir_config") if isinstance(device.get("ir_config"), dict) else default_ir_config(device.get("type", ""))
+        existing_ir = dict(existing_ir)
+        if "ir_protocol" in data:
+            existing_ir["protocol"] = str(data["ir_protocol"]).upper()
+        if "ir_node_id" in data:
+            existing_ir["ir_node_id"] = str(data["ir_node_id"]).strip() or "esp_ir_1"
+        existing_ir["enabled"] = bool(data.get("ir_enabled", existing_ir.get("enabled", True)))
+        update_fields["ir_config"] = existing_ir
+
     update_fields["updated_at"] = datetime.utcnow()
     await collection.update_one({"device_id": device_id}, {"$set": update_fields})
     updated = await collection.find_one({"device_id": device_id}, {"_id": 0})
-    
+    normalized = normalize_device_doc(updated, user_email=user_email)
+
     await ws_manager.broadcast({
         "event": "device_updated",
-        "data": {**update_fields, "device_id": device_id, "updated_at": str(update_fields["updated_at"])}
+        "data": {**normalized, "updated_at": str(update_fields["updated_at"])},
     })
-    return {"message": "Cập nhật thành công", "data": updated}
+    return {"message": "Cập nhật thành công", "data": normalized}
+
 
 @router.delete("/devices/{device_id}")
-async def delete_device(device_id: str):
+async def delete_device(
+    device_id: str,
+    user_email: Optional[str] = Depends(get_optional_user_email),
+):
     collection = db.db["devices"]
+    device = await collection.find_one({"device_id": device_id})
+    if not device:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thiết bị")
+
+    await assert_device_permission(device, user_email, {"owner", "admin"})
+
     await collection.delete_one({"device_id": device_id})
     await db.db["schedules"].delete_many({"device_id": device_id})
     await db.db["device_logs"].delete_many({"device_id": device_id})
+    await db.db["device_shares"].delete_many({"device_id": device_id})
     await ws_manager.broadcast({"event": "device_deleted", "data": {"device_id": device_id}})
     return {"message": "Đã xóa"}
 
+
+# ============================================================
+# 2. DEVICE CONTROL (ON/OFF + AC TEMPERATURE / MODE / IR)
+# ============================================================
+
 @router.post("/device/update")
-async def update_device_status(data: dict = Body(...)):
+async def update_device_status(
+    data: dict = Body(...),
+    user_email: Optional[str] = Depends(get_optional_user_email),
+):
     device_id = data.get("device_id")
-    status = data.get("status")
+    if not device_id:
+        raise HTTPException(status_code=400, detail="Thiếu device_id")
+
+    device = await db.db["devices"].find_one({"device_id": device_id})
+    if not device:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thiết bị")
+
+    await assert_device_permission(device, user_email, {"owner", "admin", "control"})
+
+    result = await apply_device_control(
+        device,
+        status=data.get("status"),
+        temperature=data.get("temperature", data.get("value")),
+        ac_mode=data.get("ac_mode"),
+        fan_speed=data.get("fan_speed"),
+        swing=data.get("swing"),
+        ir_config=data.get("ir_config"),
+        source="app",
+        actor_email=user_email,
+    )
+    return {"message": "OK", "data": result["device"], "mqtt_payload": result["mqtt_payload"]}
+
+
+@router.post("/devices/{device_id}/ac")
+async def control_ac_device(
+    device_id: str,
+    data: dict = Body(...),
+    user_email: Optional[str] = Depends(get_optional_user_email),
+):
+    """Điều khiển chi tiết điều hòa (nhiệt độ 16-30°C, chế độ, quạt, đảo gió & IR Node)."""
+    device = await db.db["devices"].find_one({"device_id": device_id})
+    if not device:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thiết bị điều hòa")
+
+    await assert_device_permission(device, user_email, {"owner", "admin", "control"})
+
+    ir_cfg = data.get("ir_config")
+    if not isinstance(ir_cfg, dict) and any(k in data for k in ("ir_protocol", "ir_node_id", "ir_enabled")):
+        base_ir = device.get("ir_config") if isinstance(device.get("ir_config"), dict) else default_ir_config("ac")
+        ir_cfg = {
+            "enabled": bool(data.get("ir_enabled", base_ir.get("enabled", True))),
+            "protocol": str(data.get("ir_protocol", base_ir.get("protocol", "DAIKIN"))).upper(),
+            "ir_node_id": str(data.get("ir_node_id", base_ir.get("ir_node_id", "esp_ir_1"))).strip() or "esp_ir_1",
+        }
+
+    result = await apply_device_control(
+        device,
+        status=data.get("status"),
+        temperature=data.get("temperature"),
+        ac_mode=data.get("ac_mode"),
+        fan_speed=data.get("fan_speed"),
+        swing=data.get("swing"),
+        ir_config=ir_cfg,
+        source="ac_panel",
+        actor_email=user_email,
+    )
+    return {
+        "message": "Đã gửi lệnh điều hòa thành công",
+        "data": result["device"],
+        "mqtt_payload": result["mqtt_payload"],
+    }
+
+
+# ============================================================
+# 3. CHIA SẺ THIẾT BỊ QUA GMAIL (REAL SMTP + MONGODB + RBAC)
+# ============================================================
+
+@router.get("/devices/shares/accept")
+async def accept_share_via_email_link(token: str = Query(..., min_length=12)):
+    """Đường dẫn bấm trực tiếp từ email Gmail để chấp nhận lời mời chia sẻ thiết bị."""
+    share = await db.db["device_shares"].find_one({"invite_token": token})
+    if not share:
+        return _share_result_html(
+            "Lời mời không hợp lệ",
+            "Liên kết chia sẻ này đã hết hạn hoặc đã bị chủ thiết bị thu hồi.",
+            ok=False,
+        )
+
     now = datetime.utcnow()
-    collection = db.db["devices"]
-
-    await collection.update_one({"device_id": device_id}, {"$set": {"status": bool(status), "updated_at": now}})
-    await db.db["device_logs"].insert_one({"device_id": device_id, "status": bool(status), "timestamp": now})
-
-    device = await collection.find_one({"device_id": device_id})
-    gpio_pin = device.get("gpio_pin")
-    is_inverted = device.get("is_inverted", False)
-    
-    actual_status = status
-    if is_inverted: actual_status = not status
-        
-    if gpio_pin is not None:
-        topic = "smarthome/esp/gpio/control"
-        payload = json.dumps({"pin": gpio_pin, "action": "on" if actual_status else "off"})
-    else:
-        topic = f"smarthome/devices/{device_id}/control"
-        payload = "ON" if actual_status else "OFF"
-        
-    await mqtt.publish(topic, payload)
+    await db.db["device_shares"].update_one(
+        {"_id": share["_id"]},
+        {"$set": {"status": "accepted", "accepted_at": now, "updated_at": now}},
+    )
     await ws_manager.broadcast({
-        "event": "device_update",
-        "data": {"device_id": device_id, "status": bool(status)}
+        "event": "share_updated",
+        "data": {
+            "device_id": share["device_id"],
+            "shared_with_email": share["shared_with_email"],
+            "role": share.get("role", "view"),
+            "status": "accepted",
+        },
     })
-    return {"message": "OK"}
+    role_vi = ROLE_LABELS_VI.get(share.get("role", "view"), "Chỉ xem")
+    return _share_result_html(
+        "Đã chấp nhận chia sẻ!",
+        f"Bạn đã được cấp quyền <strong>{role_vi}</strong> cho thiết bị "
+        f"<strong>{share.get('device_name', share['device_id'])}</strong>. "
+        f"Hãy mở ứng dụng AIoT SmartHome bằng Gmail <strong>{share['shared_with_email']}</strong> để sử dụng ngay!",
+        ok=True,
+    )
+
+
+@router.get("/devices/shares/pending")
+async def get_pending_invites_for_me(
+    user_email: str = Depends(require_user_email),
+):
+    """Danh sách lời mời chia sẻ đang chờ người dùng hiện tại xác nhận ngay trong app."""
+    invites = await db.db["device_shares"].find(
+        {"shared_with_email": user_email, "status": "pending"}
+    ).sort("created_at", -1).to_list(50)
+
+    out = []
+    for inv in invites:
+        out.append({
+            "id": str(inv["_id"]),
+            "device_id": inv["device_id"],
+            "device_name": inv.get("device_name", inv["device_id"]),
+            "room": inv.get("room", ""),
+            "owner_email": inv.get("owner_email", ""),
+            "owner_name": inv.get("owner_name", inv.get("owner_email", "")),
+            "role": inv.get("role", "view"),
+            "status": inv.get("status", "pending"),
+            "created_at": str(inv.get("created_at", "")),
+        })
+    return out
+
+
+@router.post("/devices/shares/{share_id}/respond")
+async def respond_to_share_invite(
+    share_id: str,
+    data: dict = Body(...),
+    user_email: str = Depends(require_user_email),
+):
+    try:
+        oid = ObjectId(share_id)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Mã lời mời không hợp lệ")
+
+    share = await db.db["device_shares"].find_one({"_id": oid, "shared_with_email": user_email})
+    if not share:
+        raise HTTPException(status_code=404, detail="Không tìm thấy lời mời chia sẻ")
+
+    accept = bool(data.get("accept", True))
+    now = datetime.utcnow()
+    if accept:
+        await db.db["device_shares"].update_one(
+            {"_id": oid},
+            {"$set": {"status": "accepted", "accepted_at": now, "updated_at": now}},
+        )
+        await ws_manager.broadcast({
+            "event": "share_updated",
+            "data": {
+                "device_id": share["device_id"],
+                "shared_with_email": user_email,
+                "role": share.get("role", "view"),
+                "status": "accepted",
+            },
+        })
+        return {"message": f"Đã chấp nhận quyền truy cập {share.get('device_name', '')}!", "status": "accepted"}
+    else:
+        await db.db["device_shares"].delete_one({"_id": oid})
+        await ws_manager.broadcast({
+            "event": "share_revoked",
+            "data": {"device_id": share["device_id"], "shared_with_email": user_email},
+        })
+        return {"message": "Đã từ chối lời mời chia sẻ.", "status": "declined"}
+
+
+@router.get("/devices/{device_id}/shares")
+async def list_device_shares(
+    device_id: str,
+    user_email: Optional[str] = Depends(get_optional_user_email),
+):
+    device = await db.db["devices"].find_one({"device_id": device_id})
+    if not device:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thiết bị")
+
+    caller_role = await assert_device_permission(device, user_email, {"owner", "admin", "control", "view"})
+
+    owner_email = (device.get("owner_email") or user_email or "admin@smarthome.com").strip().lower()
+    owner_user = await db.db["users"].find_one({"email": owner_email})
+    owner_name = (owner_user.get("full_name") if owner_user else None) or owner_email.split("@")[0]
+
+    members = [
+        {
+            "email": owner_email,
+            "name": owner_name,
+            "role": "owner",
+            "status": "accepted",
+            "is_owner": True,
+            "is_me": bool(user_email and owner_email == user_email),
+        }
+    ]
+
+    shares = await db.db["device_shares"].find(
+        {"device_id": device_id}
+    ).sort("created_at", 1).to_list(100)
+
+    for s in shares:
+        target_email = s["shared_with_email"]
+        u = await db.db["users"].find_one({"email": target_email})
+        display_name = (u.get("full_name") if u else None) or target_email.split("@")[0]
+        members.append({
+            "id": str(s["_id"]),
+            "email": target_email,
+            "name": display_name,
+            "role": s.get("role", "view"),
+            "status": s.get("status", "pending"),
+            "is_owner": False,
+            "is_me": bool(user_email and target_email == user_email),
+            "created_at": str(s.get("created_at", "")),
+        })
+
+    return {
+        "device_id": device_id,
+        "device_name": device.get("name", device_id),
+        "room": device.get("room", ""),
+        "can_manage": caller_role in {"owner", "admin"},
+        "caller_role": caller_role,
+        "members": members,
+    }
+
+
+@router.post("/devices/{device_id}/shares")
+async def invite_member_via_gmail(
+    device_id: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    data: dict = Body(...),
+    user_email: str = Depends(require_user_email),
+):
+    device = await db.db["devices"].find_one({"device_id": device_id})
+    if not device:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thiết bị")
+
+    # Thiết bị cũ chưa có owner_email -> gán cho người đầu tiên chia sẻ
+    if not device.get("owner_email"):
+        await db.db["devices"].update_one(
+            {"device_id": device_id},
+            {"$set": {"owner_email": user_email}},
+        )
+        device["owner_email"] = user_email
+
+    await assert_device_permission(device, user_email, {"owner", "admin"})
+
+    target_email = str(data.get("email", "")).strip().lower()
+    role = str(data.get("role", "view")).strip().lower()
+    if not target_email or "@" not in target_email or "." not in target_email.split("@")[-1]:
+        raise HTTPException(status_code=400, detail="Địa chỉ Gmail không hợp lệ.")
+    if role not in VALID_SHARE_ROLES:
+        raise HTTPException(status_code=400, detail="Quyền hạn chỉ hỗ trợ: view, control, admin.")
+
+    owner_email = (device.get("owner_email") or user_email).strip().lower()
+    if target_email == owner_email or target_email == user_email:
+        raise HTTPException(status_code=400, detail="Không thể tự chia sẻ thiết bị cho chính chủ sở hữu.")
+
+    inviter = await db.db["users"].find_one({"email": user_email})
+    inviter_name = (inviter.get("full_name") if inviter else None) or user_email.split("@")[0]
+
+    invite_token = secrets.token_urlsafe(24)
+    now = datetime.utcnow()
+
+    existing = await db.db["device_shares"].find_one({
+        "device_id": device_id,
+        "shared_with_email": target_email,
+    })
+    new_status = existing.get("status", "pending") if existing and existing.get("status") == "accepted" else "pending"
+
+    await db.db["device_shares"].update_one(
+        {"device_id": device_id, "shared_with_email": target_email},
+        {
+            "$set": {
+                "device_id": device_id,
+                "device_name": device.get("name", device_id),
+                "room": device.get("room", "Phòng Khách"),
+                "owner_email": owner_email,
+                "owner_name": inviter_name,
+                "shared_with_email": target_email,
+                "role": role,
+                "status": new_status,
+                "invite_token": invite_token,
+                "updated_at": now,
+            },
+            "$setOnInsert": {"created_at": now},
+        },
+        upsert=True,
+    )
+
+    public_base = _resolve_public_base_url(request)
+    accept_url = f"{public_base}/devices/shares/accept?token={invite_token}"
+    background_tasks.add_task(
+        send_device_share_invite_sync,
+        target_email,
+        inviter_name,
+        user_email,
+        device.get("name", device_id),
+        device.get("room", "Phòng Khách"),
+        role,
+        accept_url,
+    )
+
+    await ws_manager.broadcast({
+        "event": "share_invite",
+        "data": {
+            "device_id": device_id,
+            "device_name": device.get("name", device_id),
+            "shared_with_email": target_email,
+            "owner_name": inviter_name,
+            "role": role,
+            "status": new_status,
+        },
+    })
+
+    return {
+        "message": f"Đã gửi email mời chia sẻ thiết bị tới {target_email}!",
+        "email": target_email,
+        "role": role,
+        "status": new_status,
+    }
+
+
+@router.put("/devices/{device_id}/shares/{member_email}")
+async def update_member_share_role(
+    device_id: str,
+    member_email: str,
+    data: dict = Body(...),
+    user_email: str = Depends(require_user_email),
+):
+    device = await db.db["devices"].find_one({"device_id": device_id})
+    if not device:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thiết bị")
+    await assert_device_permission(device, user_email, {"owner", "admin"})
+
+    new_role = str(data.get("role", "")).strip().lower()
+    if new_role not in VALID_SHARE_ROLES:
+        raise HTTPException(status_code=400, detail="Quyền hạn không hợp lệ.")
+
+    target = member_email.strip().lower()
+    res = await db.db["device_shares"].update_one(
+        {"device_id": device_id, "shared_with_email": target},
+        {"$set": {"role": new_role, "updated_at": datetime.utcnow()}},
+    )
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Thành viên không tồn tại trong danh sách chia sẻ")
+
+    await ws_manager.broadcast({
+        "event": "share_updated",
+        "data": {"device_id": device_id, "shared_with_email": target, "role": new_role},
+    })
+    return {"message": f"Đã cập nhật quyền của {target} thành {ROLE_LABELS_VI.get(new_role, new_role)}."}
+
+
+@router.post("/devices/{device_id}/shares/{member_email}/resend")
+async def resend_share_invite(
+    device_id: str,
+    member_email: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    user_email: str = Depends(require_user_email),
+):
+    device = await db.db["devices"].find_one({"device_id": device_id})
+    if not device:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thiết bị")
+    await assert_device_permission(device, user_email, {"owner", "admin"})
+
+    target = member_email.strip().lower()
+    share = await db.db["device_shares"].find_one({"device_id": device_id, "shared_with_email": target})
+    if not share:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thành viên")
+
+    invite_token = secrets.token_urlsafe(24)
+    await db.db["device_shares"].update_one(
+        {"_id": share["_id"]},
+        {"$set": {"invite_token": invite_token, "updated_at": datetime.utcnow()}},
+    )
+
+    inviter = await db.db["users"].find_one({"email": user_email})
+    inviter_name = (inviter.get("full_name") if inviter else None) or user_email.split("@")[0]
+    public_base = _resolve_public_base_url(request)
+    accept_url = f"{public_base}/devices/shares/accept?token={invite_token}"
+
+    background_tasks.add_task(
+        send_device_share_invite_sync,
+        target,
+        inviter_name,
+        user_email,
+        device.get("name", device_id),
+        device.get("room", "Phòng Khách"),
+        share.get("role", "view"),
+        accept_url,
+    )
+    return {"message": f"Đã gửi lại email mời tới {target}!"}
+
+
+@router.delete("/devices/{device_id}/shares/{member_email}")
+async def revoke_device_share(
+    device_id: str,
+    member_email: str,
+    user_email: str = Depends(require_user_email),
+):
+    device = await db.db["devices"].find_one({"device_id": device_id})
+    if not device:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thiết bị")
+
+    target = member_email.strip().lower()
+    # Chủ sở hữu/admin có thể thu hồi bất kỳ ai; thành viên có thể tự rời khỏi thiết bị
+    if target != user_email:
+        await assert_device_permission(device, user_email, {"owner", "admin"})
+
+    res = await db.db["device_shares"].delete_one({
+        "device_id": device_id,
+        "shared_with_email": target,
+    })
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thành viên trong danh sách chia sẻ")
+
+    await ws_manager.broadcast({
+        "event": "share_revoked",
+        "data": {"device_id": device_id, "shared_with_email": target},
+    })
+    return {"message": f"Đã thu hồi quyền truy cập của {target}"}
+
+
+# ============================================================
+# 4. REAL ANALYTICS (TÍNH TỪ DEVICE_LOGS + DEVICES TRONG DB)
+# ============================================================
+
+POWER_WATTS_BY_TYPE = {
+    "ac": 1200.0,
+    "fan": 55.0,
+    "light": 12.0,
+    "led": 12.0,
+    "door": 8.0,
+    "unknown": 25.0,
+}
+
+DAY_LABELS_VI = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"]
+
+
+@router.get("/analytics/summary")
+async def get_analytics_summary(
+    user_email: Optional[str] = Depends(get_optional_user_email),
+):
+    devices = await get_accessible_devices_for_user(user_email)
+    dev_map = {d["device_id"]: d for d in devices}
+    dev_ids = list(dev_map.keys())
+
+    now = datetime.utcnow()
+    seven_days_ago = now - timedelta(days=7)
+
+    logs = []
+    if dev_ids:
+        logs = await db.db["device_logs"].find(
+            {"device_id": {"$in": dev_ids}, "timestamp": {"$gte": seven_days_ago}}
+        ).sort("timestamp", 1).to_list(2000)
+
+    # Khởi tạo 7 ngày gần nhất
+    day_buckets: list[dict] = []
+    day_index_by_date: dict[str, int] = {}
+    for offset in range(6, -1, -1):
+        dt = (now - timedelta(days=offset)).date()
+        key = dt.isoformat()
+        day_index_by_date[key] = len(day_buckets)
+        day_buckets.append({
+            "date": key,
+            "label": DAY_LABELS_VI[dt.weekday()],
+            "kwh": 0.0,
+            "events": 0,
+        })
+
+    # Tính thời lượng bật từng thiết bị theo cặp ON -> OFF (hoặc đến hiện tại nếu đang ON)
+    logs_by_dev: dict[str, list[dict]] = {did: [] for did in dev_ids}
+    for lg in logs:
+        did = lg.get("device_id")
+        if did in logs_by_dev:
+            logs_by_dev[did].append(lg)
+
+    device_stats = []
+    total_kwh = 0.0
+    total_events = len(logs)
+
+    for did, dev in dev_map.items():
+        watts = POWER_WATTS_BY_TYPE.get(str(dev.get("type", "unknown")).lower(), 25.0)
+        dev_logs = logs_by_dev.get(did, [])
+        dev_kwh = 0.0
+        on_start: Optional[datetime] = None
+
+        for lg in dev_logs:
+            ts = lg.get("timestamp")
+            if not isinstance(ts, datetime):
+                continue
+            dkey = ts.date().isoformat()
+            if dkey in day_index_by_date:
+                day_buckets[day_index_by_date[dkey]]["events"] += 1
+
+            is_on = bool(lg.get("status", False))
+            if is_on and on_start is None:
+                on_start = ts
+            elif not is_on and on_start is not None:
+                hours = max(0.05, min(24.0, (ts - on_start).total_seconds() / 3600.0))
+                kwh = (watts * hours) / 1000.0
+                dev_kwh += kwh
+                if dkey in day_index_by_date:
+                    day_buckets[day_index_by_date[dkey]]["kwh"] += kwh
+                on_start = None
+
+        if on_start is not None and dev.get("status"):
+            hours = max(0.05, min(24.0, (now - on_start).total_seconds() / 3600.0))
+            kwh = (watts * hours) / 1000.0
+            dev_kwh += kwh
+            today_key = now.date().isoformat()
+            if today_key in day_index_by_date:
+                day_buckets[day_index_by_date[today_key]]["kwh"] += kwh
+        elif dev.get("status") and not dev_logs:
+            # Đang bật nhưng chưa có log bật trong 7 ngày -> ước tính 0.5h
+            kwh = (watts * 0.5) / 1000.0
+            dev_kwh += kwh
+            today_key = now.date().isoformat()
+            if today_key in day_index_by_date:
+                day_buckets[day_index_by_date[today_key]]["kwh"] += kwh
+
+        total_kwh += dev_kwh
+        device_stats.append({
+            "device_id": did,
+            "name": dev.get("name", did),
+            "type": dev.get("type", "unknown"),
+            "room": dev.get("room", ""),
+            "status": bool(dev.get("status", False)),
+            "kwh": round(dev_kwh, 2),
+            "events": len(dev_logs),
+            "watts": watts,
+        })
+
+    device_stats.sort(key=lambda x: (x["kwh"], x["events"]), reverse=True)
+    max_dev_kwh = max((d["kwh"] for d in device_stats), default=1.0) or 1.0
+    for d in device_stats:
+        d["ratio"] = round(min(1.0, d["kwh"] / max_dev_kwh) if d["kwh"] > 0 else (0.08 if d["events"] > 0 else 0.0), 2)
+
+    max_day_kwh = max((b["kwh"] for b in day_buckets), default=1.0) or 1.0
+    for b in day_buckets:
+        b["kwh"] = round(b["kwh"], 2)
+        b["ratio"] = round(min(1.0, b["kwh"] / max_day_kwh) if b["kwh"] > 0 else 0.06, 2)
+
+    return {
+        "total_kwh": round(total_kwh, 2),
+        "total_events": total_events,
+        "active_devices": sum(1 for d in devices if d.get("status")),
+        "total_devices": len(devices),
+        "weekly": day_buckets,
+        "devices": device_stats,
+    }
+
+
+# ============================================================
+# 5. CAMERA & SENSORS
+# ============================================================
 
 @router.get("/camera/status")
 async def get_camera_status():
@@ -143,14 +827,17 @@ async def get_camera_status():
         return {"success": True, "ip": cam_config["ip"], "url": f"http://{cam_config['ip']}:81/stream"}
     return {"success": False, "message": "Chưa có dữ liệu IP Camera"}
 
+
 @router.post("/camera/flash")
 async def control_camera_flash(data: dict = Body(...)):
     action = data.get("action", "off")  # "on" hoặc "off"
     await mqtt.publish("smarthome/camera/flash", action.upper())
     return {"message": f"Flash {action}", "success": True}
 
+
 @router.get("/sensors/latest")
 async def get_latest_sensors():
     latest_sensor = await db.db["sensors"].find_one({}, {"_id": 0}, sort=[("timestamp", -1)])
-    if latest_sensor: return latest_sensor
+    if latest_sensor:
+        return latest_sensor
     return {"device_id": "none", "temperature": 0.0, "humidity": 0.0, "timestamp": datetime.utcnow()}

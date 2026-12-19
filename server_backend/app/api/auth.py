@@ -6,7 +6,9 @@ from app.models.user import (
     SendOTPRequest,
     SetPasswordRequest,
     SessionLoginRequest,
+    ResetPasswordRequest,
 )
+from app.services.email_service import send_otp_email_sync
 from app.core.security import (
     get_password_hash,
     verify_password,
@@ -29,25 +31,7 @@ router = APIRouter()
 # --- CẤU HÌNH BẮN EMAIL (Lấy từ .env) ---
 
 def send_email_sync(to_email: str, otp_code: str):
-    try:
-        msg = EmailMessage()
-        msg.set_content(
-            f"CHÀO MỪNG BẠN ĐẾN VỚI AIoT SMARTHOME\n\n"
-            f"Mã xác thực (OTP) của bạn là: {otp_code}\n"
-            f"Mã có hiệu lực trong 5 phút.\n"
-            f"Tuyệt đối không chia sẻ mã này cho ai."
-        )
-        msg["Subject"] = "Mã xác thực đăng ký tài khoản AIoT SmartHome"
-        msg["From"] = settings.SMTP_USER
-        msg["To"] = to_email
-
-        with smtplib.SMTP_SSL(settings.SMTP_SERVER, settings.SMTP_PORT) as server:
-            server.login(settings.SMTP_USER, settings.SMTP_PASS)
-            server.send_message(msg)
-        print(f"✅ Đã gửi email chứa mã {otp_code} tới {to_email}")
-    except Exception as e:
-        print(f"⚠️ Không thể gửi email thực tế: {e}")
-        print(f"📝 OTP CHO {to_email} LÀ: {otp_code}")
+    send_otp_email_sync(to_email, otp_code, purpose="register")
 
 @router.post("/send-otp")
 async def send_otp(request: SendOTPRequest, background_tasks: BackgroundTasks):
@@ -405,3 +389,54 @@ async def session_login(payload: SessionLoginRequest):
         "avatar_url": user.get("avatar_url", ""),
         "needs_password": not bool(user.get("hashed_password")),
     }
+
+
+# --- QUÊN MẬT KHẨU QUA GMAIL OTP ---
+
+@router.post("/forgot-password/send-otp")
+async def forgot_password_send_otp(
+    request: SendOTPRequest,
+    background_tasks: BackgroundTasks,
+):
+    email = request.email.strip().lower()
+    user = await db.db["users"].find_one({"email": email})
+    if not user:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản với email này.")
+
+    otp_code = str(random.randint(100000, 999999))
+    expires_at = datetime.utcnow() + timedelta(minutes=5)
+
+    await db.db["password_reset_otps"].update_one(
+        {"email": email},
+        {"$set": {"otp": otp_code, "expires_at": expires_at, "updated_at": datetime.utcnow()}},
+        upsert=True,
+    )
+
+    background_tasks.add_task(send_otp_email_sync, email, otp_code, "reset")
+    return {"message": f"Đã gửi mã OTP đặt lại mật khẩu tới {email}."}
+
+
+@router.post("/forgot-password/reset")
+async def forgot_password_reset(payload: ResetPasswordRequest):
+    email = payload.email.strip().lower()
+    if len(payload.new_password.strip()) < 6:
+        raise HTTPException(status_code=400, detail="Mật khẩu mới phải có ít nhất 6 ký tự.")
+
+    otp_record = await db.db["password_reset_otps"].find_one({"email": email})
+    if not otp_record:
+        raise HTTPException(status_code=400, detail="Email chưa yêu cầu mã xác nhận đặt lại mật khẩu.")
+    if otp_record.get("otp") != payload.otp_code.strip():
+        raise HTTPException(status_code=400, detail="Mã OTP không chính xác.")
+    if otp_record.get("expires_at") and otp_record["expires_at"] < datetime.utcnow():
+        raise HTTPException(status_code=400, detail="Mã OTP đã hết hạn (5 phút). Vui lòng gửi lại.")
+
+    user = await db.db["users"].find_one({"email": email})
+    if not user:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản.")
+
+    await db.db["users"].update_one(
+        {"email": email},
+        {"$set": {"hashed_password": get_password_hash(payload.new_password.strip())}},
+    )
+    await db.db["password_reset_otps"].delete_one({"email": email})
+    return {"message": "Đặt lại mật khẩu thành công! Bạn có thể đăng nhập ngay bây giờ."}

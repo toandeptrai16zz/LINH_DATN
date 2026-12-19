@@ -74,15 +74,13 @@ async def websocket_endpoint(websocket: WebSocket):
     await ws_manager.connect(websocket)
     try:
         if db.db is not None:
-            devices = await db.db["devices"].find({}, {"_id": 0}).to_list(100)
-            for d in devices:
-                d["has_firmware"] = d["device_id"] in FIRMWARE_DEVICE_IDS or d.get("gpio_pin") is not None
-                if d.get("gpio_pin"):
-                    for label, pin in settings.ESP32_PIN_MAP.items():
-                        if pin == d["gpio_pin"]:
-                            d["pin_label"] = label
-                            break
-            
+            from app.core.security import decode_access_token
+            from app.services.device_control_service import get_accessible_devices_for_user
+
+            token = websocket.query_params.get("token", "")
+            user_email = decode_access_token(token) if token else None
+            devices = await get_accessible_devices_for_user(user_email)
+
             sensor = await db.db["sensors"].find_one({}, {"_id": 0}, sort=[("timestamp", -1)])
             await websocket.send_text(json.dumps({
                 "type": "init",
@@ -92,11 +90,11 @@ async def websocket_endpoint(websocket: WebSocket):
                     "humidity": sensor.get("humidity", 0.0) if sensor else 0.0
                 }
             }, ensure_ascii=False, default=str))
-        
+
         while True:
             await websocket.receive_text()
             await websocket.send_text(json.dumps({"type": "pong"}))
-            
+
     except WebSocketDisconnect:
         ws_manager.disconnect(websocket)
     except Exception as e:

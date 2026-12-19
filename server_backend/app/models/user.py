@@ -36,3 +36,8 @@ class SetPasswordRequest(BaseModel):
 
 class SessionLoginRequest(BaseModel):
     access_token: str
+
+class ResetPasswordRequest(BaseModel):
+    email: EmailStr
+    otp_code: str
+    new_password: str

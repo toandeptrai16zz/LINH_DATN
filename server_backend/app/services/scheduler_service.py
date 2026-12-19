@@ -35,43 +35,19 @@ async def run_scheduler_loop():
                 device_id = sch["device_id"]
                 action = sch["action"]
                 
-                # 🔥 Đồng bộ logic với điều khiển tay
+                # 🔥 Đồng bộ logic với điều khiển tay (hỗ trợ cả GPIO và Điều hòa IR)
                 device = await db.db["devices"].find_one({"device_id": device_id})
-                if not device: continue
-                
-                gpio_pin = device.get("gpio_pin")
-                is_inverted = device.get("is_inverted", False)
-                
-                actual_status = action
-                if is_inverted: actual_status = not action
-                
-                if gpio_pin is not None:
-                    topic = "smarthome/esp/gpio/control"
-                    payload = json.dumps({"pin": gpio_pin, "action": "on" if actual_status else "off"})
-                else:
-                    topic = f"smarthome/devices/{device_id}/control"
-                    payload = "ON" if actual_status else "OFF"
-                
-                print(f"⏰ Kích hoạt lịch trình: {device_id} (Pin: {gpio_pin}) -> {payload}")
-                
-                await mqtt.publish(topic, payload)
-                await db.db["devices"].update_one(
-                    {"device_id": device_id},
-                    {"$set": {"status": action, "updated_at": datetime.utcnow()}}
+                if not device:
+                    continue
+
+                from app.services.device_control_service import apply_device_control
+
+                print(f"⏰ Kích hoạt lịch trình: {device_id} -> {action}")
+                await apply_device_control(
+                    device,
+                    status=bool(action),
+                    source="scheduler",
                 )
-                await db.db["device_logs"].insert_one({
-                    "device_id": device_id,
-                    "status": action,
-                    "timestamp": datetime.utcnow()
-                })
-                # Báo cho Flutter app để cập nhật UI ngay lập tức
-                await ws_manager.broadcast({
-                    "event": "device_update",
-                    "data": {
-                        "device_id": device_id,
-                        "status": action
-                    }
-                })
                 print(f"✅ Đã broadcast kết quả Lịch trình cho Front-end: {device_id} = {action}")
                 
                 if len(sch.get("repeated_days", [])) == 0:

@@ -374,6 +374,56 @@ class AuthService {
     await prefs.remove('auth_provider');
   }
 
+  static Future<AuthResult> sendForgotPasswordOtp(String email) async {
+    try {
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/forgot-password/send-otp'),
+            headers: _headers,
+            body: jsonEncode({'email': email.trim()}),
+          )
+          .timeout(const Duration(seconds: 12));
+      final data = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+      if (response.statusCode == 200) {
+        return {'success': true, 'message': data['message']};
+      }
+      return {'success': false, 'message': data['detail'] ?? 'Không thể gửi mã OTP'};
+    } catch (e) {
+      return {'success': false, 'message': 'Không thể kết nối máy chủ: $e'};
+    }
+  }
+
+  static Future<AuthResult> resetPasswordWithOtp(
+    String email,
+    String otpCode,
+    String newPassword,
+  ) async {
+    try {
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/forgot-password/reset'),
+            headers: _headers,
+            body: jsonEncode({
+              'email': email.trim(),
+              'otp_code': otpCode.trim(),
+              'new_password': newPassword.trim(),
+            }),
+          )
+          .timeout(const Duration(seconds: 12));
+      final data = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+      if (response.statusCode == 200) {
+        await CredentialStorageService.updatePasswordForEmail(
+          email.trim(),
+          newPassword.trim(),
+        );
+        return {'success': true, 'message': data['message']};
+      }
+      return {'success': false, 'message': data['detail'] ?? 'Không thể đặt lại mật khẩu'};
+    } catch (e) {
+      return {'success': false, 'message': 'Không thể kết nối máy chủ: $e'};
+    }
+  }
+
   static Future<bool> isLoggedIn() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getString('jwt_token') != null;

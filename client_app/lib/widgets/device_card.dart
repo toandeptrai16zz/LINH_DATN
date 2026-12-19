@@ -10,6 +10,8 @@ class DeviceCard extends StatelessWidget {
   final bool isOn;
   final bool isOffline;
   final String statusText;
+  final String? badgeText;
+  final Color? badgeColor;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
   final ValueChanged<bool>? onToggle;
@@ -23,6 +25,8 @@ class DeviceCard extends StatelessWidget {
     this.isOn = false,
     this.isOffline = false,
     required this.statusText,
+    this.badgeText,
+    this.badgeColor,
     required this.onTap,
     this.onLongPress,
     this.onToggle,
@@ -84,7 +88,7 @@ class DeviceCard extends StatelessWidget {
                     const Icon(Icons.wifi_off_rounded, color: AppColors.offline, size: 20),
                 ],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -99,11 +103,35 @@ class DeviceCard extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                   ),
                   const SizedBox(height: 2),
-                  Text(
-                    room,
-                    style: TextStyle(color: Colors.white.withValues(alpha: 0.58), fontSize: 11.5),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          room,
+                          style: TextStyle(color: Colors.white.withValues(alpha: 0.58), fontSize: 11.5),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (badgeText != null && badgeText!.isNotEmpty) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                          decoration: BoxDecoration(
+                            color: (badgeColor ?? activeColor).withValues(alpha: 0.22),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            badgeText!,
+                            style: TextStyle(
+                              color: badgeColor ?? activeColor,
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ],
               ),
@@ -115,6 +143,8 @@ class DeviceCard extends StatelessWidget {
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
                 ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
             ],
           ),

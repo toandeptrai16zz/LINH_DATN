@@ -543,6 +543,12 @@ class LocalSmartHomeAI:
         intent = self._override_intent_by_strong_signals(norm, raw_intent)
         word_count = len(norm.split())
 
+        # Fast-Path 0: Điều khiển nhiệt độ / chế độ điều hòa (AC + IR)
+        ac_control = self._parse_ac_command(norm, all_devices)
+        if ac_control is not None:
+            await self._push_history(session_id, corrected_msg, ac_control["reply"])
+            return ac_control
+
         # Fast-Path siêu tốc (<20ms) cho lệnh bật/tắt trực tiếp ngắn gọn & hỏi giờ/thời tiết rõ ràng
         if word_count <= 8 and intent in ("turn_on", "turn_off"):
             matched = self._match_devices(norm, all_devices)
@@ -779,6 +785,113 @@ class LocalSmartHomeAI:
             "reply": "Mình chưa hiểu rõ ý bạn lắm, thử nói 'bật đèn phòng khách' hoặc 'nhiệt độ bao nhiêu' xem sao nha!",
             "engine": "local_ai",
             "intent": intent,
+        }
+
+    def _parse_ac_command(
+        self,
+        norm: str,
+        all_devices: list[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """Nhận diện lệnh chỉnh nhiệt độ, chế độ, tốc độ gió điều hòa (AC/IR)."""
+        ac_devices = [d for d in all_devices if str(d.get("type", "")).lower() == "ac"]
+        if not ac_devices:
+            return None
+
+        mentions_ac = any(
+            k in norm for k in ("dieu hoa", "may lanh", "aircon", "air conditioner")
+        ) or bool(re.search(r"\bac\b", norm))
+
+        # Phát hiện số nhiệt độ mục tiêu (16..30 độ)
+        temp_match = re.search(r"\b(1[6-9]|2[0-9]|30)\s*(?:do(?:\s*c)?|°c?|c)\b", norm)
+        if not temp_match and mentions_ac:
+            temp_match = re.search(
+                r"\b(?:len|xuong|ve|thanh|o|muc|dat|chinh|set|bat|mo)\s+(1[6-9]|2[0-9]|30)\b",
+                norm,
+            )
+
+        # Phát hiện tăng / giảm nhiệt độ tương đối
+        delta: int | None = None
+        if not temp_match:
+            if any(k in norm for k in ("tang nhiet do", "tang dieu hoa", "tang may lanh", "am len", "len them")):
+                m_d = re.search(r"\b([1-5])\s*do\b", norm)
+                delta = int(m_d.group(1)) if m_d else 1
+            elif any(k in norm for k in ("giam nhiet do", "ha nhiet do", "giam dieu hoa", "ha dieu hoa", "giam may lanh", "mat hon", "xuong them")):
+                m_d = re.search(r"\b([1-5])\s*do\b", norm)
+                delta = -(int(m_d.group(1)) if m_d else 1)
+
+        # Phát hiện chế độ điều hòa
+        mode_map = [
+            (("hut am", "che do kho", "dry"), "dry", "Hút ẩm"),
+            (("quat gio", "che do quat", "chi quat", "fan mode"), "fan", "Quạt gió"),
+            (("suoi", "lam am", "heat"), "heat", "Sưởi ấm"),
+            (("lam lanh", "cool"), "cool", "Làm lạnh"),
+            (("che do tu dong", "auto mode"), "auto", "Tự động"),
+        ]
+        ac_mode: str | None = None
+        ac_mode_label = ""
+        if mentions_ac or "che do" in norm:
+            for kws, mode_val, label in mode_map:
+                if any(k in norm for k in kws):
+                    ac_mode = mode_val
+                    ac_mode_label = label
+                    break
+
+        # Phát hiện tốc độ gió
+        fan_speed: str | None = None
+        fan_label = ""
+        if mentions_ac:
+            if any(k in norm for k in ("gio manh", "gio cao", "gio to", "fan high")):
+                fan_speed, fan_label = "high", "Gió mạnh"
+            elif any(k in norm for k in ("gio vua", "trung binh", "fan medium")):
+                fan_speed, fan_label = "medium", "Gió vừa"
+            elif any(k in norm for k in ("gio nhe", "gio thap", "gio yeu", "fan low")):
+                fan_speed, fan_label = "low", "Gió nhẹ"
+
+        if temp_match is None and delta is None and ac_mode is None and fan_speed is None:
+            return None
+
+        # Không nhầm với câu hỏi cảm biến "nhiệt độ bao nhiêu"
+        if any(k in norm for k in ("bao nhieu", "may do", "hien tai")) and not temp_match and delta is None:
+            return None
+
+        matched_ac = self._match_devices(norm, ac_devices, preferred_types={"ac"})
+        targets = matched_ac if matched_ac else ac_devices
+        ids = [d["device_id"] for d in targets]
+        names = ", ".join(d.get("name", d["device_id"]) for d in targets)
+
+        if temp_match:
+            target_temp = int(temp_match.group(1))
+        elif delta is not None:
+            cur = targets[0].get("temperature") or targets[0].get("value") or 25
+            try:
+                cur_int = int(round(float(cur)))
+            except Exception:
+                cur_int = 25
+            if cur_int < 16 or cur_int > 30:
+                cur_int = 25
+            target_temp = max(16, min(30, cur_int + delta))
+        else:
+            target_temp = None
+
+        parts = []
+        if target_temp is not None:
+            parts.append(f"{target_temp}°C")
+        if ac_mode_label:
+            parts.append(f"chế độ {ac_mode_label}")
+        if fan_label:
+            parts.append(fan_label.lower())
+        summary = ", ".join(parts)
+
+        reply = f"Okê, mình đã bật và chỉnh {names} sang {summary} rồi nha!"
+        return {
+            "device_id": ids,
+            "action": True,
+            "temperature": target_temp,
+            "ac_mode": ac_mode,
+            "fan_speed": fan_speed,
+            "reply": reply,
+            "engine": "fast_nlu",
+            "intent": "set_ac",
         }
 
     def evaluate_security_alert(self, now_hour: int) -> dict[str, Any]:

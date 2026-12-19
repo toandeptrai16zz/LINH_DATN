@@ -2,26 +2,52 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 import '../utils/constants.dart';
 
 class ApiService {
   static final _defaultHeaders = {
     "Bypass-Tunnel-Reminder": "true",
     "ngrok-skip-browser-warning": "true",
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    "User-Agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
   };
 
+  static Future<Map<String, String>> _authHeaders({bool json = false}) async {
+    final prefs = await SharedPreferences.getInstance();
+    final token = prefs.getString('jwt_token') ?? '';
+    return {
+      ..._defaultHeaders,
+      if (json) "Content-Type": "application/json; charset=UTF-8",
+      if (token.isNotEmpty) "Authorization": "Bearer $token",
+    };
+  }
+
+  static String _extractError(http.Response response, String fallback) {
+    try {
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      if (decoded is Map && decoded['detail'] != null) {
+        return decoded['detail'].toString();
+      }
+      if (decoded is Map && decoded['message'] != null) {
+        return decoded['message'].toString();
+      }
+    } catch (_) {}
+    return fallback;
+  }
+
   // === DYNAMIC DEVICE REGISTRY ===
-  
-  // Lấy danh sách chân GPIO còn trống
+
   static Future<List<Map<String, dynamic>>> getAvailablePins() async {
     try {
-      final response = await http.get(
-        Uri.parse('${Constants.baseUrl}/devices/available-pins'),
-        headers: _defaultHeaders,
-      ).timeout(const Duration(seconds: 15));
+      final response = await http
+          .get(
+            Uri.parse('${Constants.baseUrl}/devices/available-pins'),
+            headers: await _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
       if (response.statusCode == 200) {
-        final list = jsonDecode(response.body) as List<dynamic>;
+        final list = jsonDecode(utf8.decode(response.bodyBytes)) as List<dynamic>;
         return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
       }
     } catch (e) {
@@ -30,19 +56,14 @@ class ApiService {
     return [];
   }
 
-  // Lấy toàn bộ danh sách thiết bị từ DB
   static Future<List<Map<String, dynamic>>> getAllDevices() async {
     try {
       final url = '${Constants.baseUrl}/devices';
-      print("🚀 DEBUG getAllDevices: $url");
-      final response = await http.get(
-        Uri.parse(url),
-        headers: _defaultHeaders,
-      ).timeout(const Duration(seconds: 15));
-      print("📥 getAllDevices status: ${response.statusCode}");
+      final response = await http
+          .get(Uri.parse(url), headers: await _authHeaders())
+          .timeout(const Duration(seconds: 15));
       if (response.statusCode == 200) {
-        final list = jsonDecode(response.body) as List<dynamic>;
-        print("📥 getAllDevices count: ${list.length}");
+        final list = jsonDecode(utf8.decode(response.bodyBytes)) as List<dynamic>;
         return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
       }
     } catch (e) {
@@ -51,17 +72,15 @@ class ApiService {
     return [];
   }
 
-  // Tạo thiết bị mới
   static Future<bool> createDevice(Map<String, dynamic> data) async {
     try {
-      final url = '${Constants.baseUrl}/devices';
-      print("🚀 DEBUG createDevice: $url data=$data");
-      final response = await http.post(
-        Uri.parse(url),
-        headers: {..._defaultHeaders, "Content-Type": "application/json"},
-        body: jsonEncode(data),
-      ).timeout(const Duration(seconds: 15));
-      print("📥 createDevice status: ${response.statusCode} body: ${response.body}");
+      final response = await http
+          .post(
+            Uri.parse('${Constants.baseUrl}/devices'),
+            headers: await _authHeaders(json: true),
+            body: jsonEncode(data),
+          )
+          .timeout(const Duration(seconds: 15));
       return response.statusCode == 200;
     } catch (e) {
       print("❌ Lỗi tạo thiết bị: $e");
@@ -69,80 +88,362 @@ class ApiService {
     }
   }
 
-  // Xóa thiết bị
-  static Future<bool> deleteDevice(String deviceId) async {
+  static Future<Map<String, dynamic>> deleteDeviceDetailed(String deviceId) async {
     try {
-      final response = await http.delete(
-        Uri.parse('${Constants.baseUrl}/devices/$deviceId'),
-        headers: _defaultHeaders,
-      ).timeout(const Duration(seconds: 15));
-      return response.statusCode == 200;
-    } catch (e) {
-      print("Lỗi xóa thiết bị: $e");
-      return false;
-    }
-  }
-
-  // Cập nhật thông tin thiết bị (Đổi tên, phòng, loại)
-  static Future<bool> updateDevice(String deviceId, Map<String, dynamic> data) async {
-    try {
-      final response = await http.put(
-        Uri.parse('${Constants.baseUrl}/devices/$deviceId'),
-        headers: {..._defaultHeaders, "Content-Type": "application/json"},
-        body: jsonEncode(data),
-      ).timeout(const Duration(seconds: 15));
-      return response.statusCode == 200;
-    } catch (e) {
-      print("Lỗi cập nhật thiết bị: $e");
-      return false;
-    }
-  }
-
-  // === CÁC API CŨ ===
-
-  // Gửi lệnh Bật/Tắt
-  static Future<bool> toggleDevice(String deviceId, bool status) async {
-    try {
-      final url = '${Constants.baseUrl}/device/update';
-      print("🚀 DEBUG: Calling toggleDevice: $url");
-      final response = await http.post(
-        Uri.parse(url), 
-        headers: {
-          "Content-Type": "application/json",
-          "Bypass-Tunnel-Reminder": "true",
-          "ngrok-skip-browser-warning": "true",
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        },
-        body: jsonEncode({
-          "device_id": deviceId,
-          "status": status
-        }),
-      ).timeout(const Duration(seconds: 15));
-      if (response.statusCode != 200) {
-        print("toggleDevice lỗi: status=${response.statusCode} body=${response.body}");
+      final response = await http
+          .delete(
+            Uri.parse('${Constants.baseUrl}/devices/$deviceId'),
+            headers: await _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode == 200) {
+        return {"success": true, "message": "Đã xóa thiết bị"};
       }
-      return response.statusCode == 200;
+      return {
+        "success": false,
+        "message": _extractError(response, "Không thể xóa thiết bị"),
+      };
     } catch (e) {
-      print("Lỗi kết nối Server (toggle): $e");
-      return false;
+      return {"success": false, "message": "Lỗi kết nối: $e"};
     }
   }
 
-  // Lấy trạng thái hiện tại
+  static Future<bool> deleteDevice(String deviceId) async {
+    final res = await deleteDeviceDetailed(deviceId);
+    return res['success'] == true;
+  }
+
+  static Future<Map<String, dynamic>> updateDeviceDetailed(
+    String deviceId,
+    Map<String, dynamic> data,
+  ) async {
+    try {
+      final response = await http
+          .put(
+            Uri.parse('${Constants.baseUrl}/devices/$deviceId'),
+            headers: await _authHeaders(json: true),
+            body: jsonEncode(data),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode == 200) {
+        final body = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+        return {"success": true, "message": body['message'] ?? "Cập nhật thành công", "data": body['data']};
+      }
+      return {
+        "success": false,
+        "message": _extractError(response, "Không thể cập nhật thiết bị"),
+      };
+    } catch (e) {
+      return {"success": false, "message": "Lỗi kết nối: $e"};
+    }
+  }
+
+  static Future<bool> updateDevice(String deviceId, Map<String, dynamic> data) async {
+    final res = await updateDeviceDetailed(deviceId, data);
+    return res['success'] == true;
+  }
+
+  // === DEVICE CONTROL (ON/OFF & AC/IR) ===
+
+  static Future<Map<String, dynamic>> toggleDeviceDetailed(
+    String deviceId,
+    bool status,
+  ) async {
+    try {
+      final response = await http
+          .post(
+            Uri.parse('${Constants.baseUrl}/device/update'),
+            headers: await _authHeaders(json: true),
+            body: jsonEncode({"device_id": deviceId, "status": status}),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode == 200) {
+        final body = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+        return {"success": true, "data": body['data']};
+      }
+      return {
+        "success": false,
+        "message": _extractError(response, "Không thể gửi lệnh điều khiển!"),
+      };
+    } catch (e) {
+      return {"success": false, "message": "Lỗi kết nối Server: $e"};
+    }
+  }
+
+  static Future<bool> toggleDevice(String deviceId, bool status) async {
+    final res = await toggleDeviceDetailed(deviceId, status);
+    return res['success'] == true;
+  }
+
+  /// Điều khiển chi tiết Điều hòa (nhiệt độ 16-30°C, chế độ, quạt, đảo gió & IR Node)
+  static Future<Map<String, dynamic>> controlAc(
+    String deviceId, {
+    bool? status,
+    int? temperature,
+    String? acMode,
+    String? fanSpeed,
+    bool? swing,
+    String? irProtocol,
+    String? irNodeId,
+    bool? irEnabled,
+  }) async {
+    try {
+      final payload = <String, dynamic>{
+        if (status != null) "status": status,
+        if (temperature != null) "temperature": temperature,
+        if (acMode != null) "ac_mode": acMode,
+        if (fanSpeed != null) "fan_speed": fanSpeed,
+        if (swing != null) "swing": swing,
+        if (irProtocol != null) "ir_protocol": irProtocol,
+        if (irNodeId != null) "ir_node_id": irNodeId,
+        if (irEnabled != null) "ir_enabled": irEnabled,
+      };
+      final response = await http
+          .post(
+            Uri.parse('${Constants.baseUrl}/devices/$deviceId/ac'),
+            headers: await _authHeaders(json: true),
+            body: jsonEncode(payload),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode == 200) {
+        final body = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+        return {
+          "success": true,
+          "message": body['message'] ?? "Đã cập nhật điều hòa",
+          "data": body['data'],
+          "mqtt_payload": body['mqtt_payload'],
+        };
+      }
+      return {
+        "success": false,
+        "message": _extractError(response, "Không thể điều khiển điều hòa"),
+      };
+    } catch (e) {
+      return {"success": false, "message": "Lỗi kết nối Server: $e"};
+    }
+  }
+
+  static Future<List<String>> getIrProtocols() async {
+    try {
+      final response = await http
+          .get(
+            Uri.parse('${Constants.baseUrl}/devices/ir/protocols'),
+            headers: await _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode == 200) {
+        final body = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+        final list = body['protocols'] as List<dynamic>? ?? [];
+        return list.map((e) => e.toString()).toList();
+      }
+    } catch (_) {}
+    return [
+      "DAIKIN",
+      "PANASONIC",
+      "LG",
+      "SAMSUNG",
+      "MITSUBISHI",
+      "GREE",
+      "CASPER",
+      "COOLIX",
+      "TOSHIBA",
+      "SHARP",
+      "NEC",
+    ];
+  }
+
+  // === CHIA SẺ THIẾT BỊ QUA GMAIL ===
+
+  static Future<Map<String, dynamic>?> getDeviceShares(String deviceId) async {
+    try {
+      final response = await http
+          .get(
+            Uri.parse('${Constants.baseUrl}/devices/$deviceId/shares'),
+            headers: await _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode == 200) {
+        return jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      print("❌ Lỗi lấy danh sách chia sẻ: $e");
+    }
+    return null;
+  }
+
+  static Future<Map<String, dynamic>> inviteDeviceShare(
+    String deviceId,
+    String email,
+    String role,
+  ) async {
+    try {
+      final response = await http
+          .post(
+            Uri.parse('${Constants.baseUrl}/devices/$deviceId/shares'),
+            headers: await _authHeaders(json: true),
+            body: jsonEncode({"email": email, "role": role}),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode == 200) {
+        final body = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+        return {"success": true, "message": body['message'] ?? "Đã gửi lời mời!"};
+      }
+      return {
+        "success": false,
+        "message": _extractError(response, "Không thể gửi lời mời chia sẻ"),
+      };
+    } catch (e) {
+      return {"success": false, "message": "Lỗi kết nối Server: $e"};
+    }
+  }
+
+  static Future<Map<String, dynamic>> updateDeviceShareRole(
+    String deviceId,
+    String memberEmail,
+    String role,
+  ) async {
+    try {
+      final encodedEmail = Uri.encodeComponent(memberEmail);
+      final response = await http
+          .put(
+            Uri.parse('${Constants.baseUrl}/devices/$deviceId/shares/$encodedEmail'),
+            headers: await _authHeaders(json: true),
+            body: jsonEncode({"role": role}),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode == 200) {
+        final body = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+        return {"success": true, "message": body['message'] ?? "Đã cập nhật quyền hạn"};
+      }
+      return {
+        "success": false,
+        "message": _extractError(response, "Không thể cập nhật quyền hạn"),
+      };
+    } catch (e) {
+      return {"success": false, "message": "Lỗi kết nối: $e"};
+    }
+  }
+
+  static Future<Map<String, dynamic>> resendDeviceShareInvite(
+    String deviceId,
+    String memberEmail,
+  ) async {
+    try {
+      final encodedEmail = Uri.encodeComponent(memberEmail);
+      final response = await http
+          .post(
+            Uri.parse('${Constants.baseUrl}/devices/$deviceId/shares/$encodedEmail/resend'),
+            headers: await _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode == 200) {
+        final body = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+        return {"success": true, "message": body['message'] ?? "Đã gửi lại email mời"};
+      }
+      return {
+        "success": false,
+        "message": _extractError(response, "Không thể gửi lại email"),
+      };
+    } catch (e) {
+      return {"success": false, "message": "Lỗi kết nối: $e"};
+    }
+  }
+
+  static Future<Map<String, dynamic>> revokeDeviceShare(
+    String deviceId,
+    String memberEmail,
+  ) async {
+    try {
+      final encodedEmail = Uri.encodeComponent(memberEmail);
+      final response = await http
+          .delete(
+            Uri.parse('${Constants.baseUrl}/devices/$deviceId/shares/$encodedEmail'),
+            headers: await _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode == 200) {
+        final body = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+        return {"success": true, "message": body['message'] ?? "Đã thu hồi quyền truy cập"};
+      }
+      return {
+        "success": false,
+        "message": _extractError(response, "Không thể thu hồi quyền truy cập"),
+      };
+    } catch (e) {
+      return {"success": false, "message": "Lỗi kết nối: $e"};
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>> getPendingShareInvites() async {
+    try {
+      final response = await http
+          .get(
+            Uri.parse('${Constants.baseUrl}/devices/shares/pending'),
+            headers: await _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 12));
+      if (response.statusCode == 200) {
+        final list = jsonDecode(utf8.decode(response.bodyBytes)) as List<dynamic>;
+        return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  static Future<Map<String, dynamic>> respondToShareInvite(
+    String shareId,
+    bool accept,
+  ) async {
+    try {
+      final response = await http
+          .post(
+            Uri.parse('${Constants.baseUrl}/devices/shares/$shareId/respond'),
+            headers: await _authHeaders(json: true),
+            body: jsonEncode({"accept": accept}),
+          )
+          .timeout(const Duration(seconds: 12));
+      if (response.statusCode == 200) {
+        final body = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+        return {"success": true, "message": body['message'] ?? "Thành công"};
+      }
+      return {
+        "success": false,
+        "message": _extractError(response, "Không thể xử lý lời mời"),
+      };
+    } catch (e) {
+      return {"success": false, "message": "Lỗi kết nối: $e"};
+    }
+  }
+
+  // === THỐNG KÊ THỰC TẾ ===
+
+  static Future<Map<String, dynamic>?> getAnalyticsSummary() async {
+    try {
+      final response = await http
+          .get(
+            Uri.parse('${Constants.baseUrl}/analytics/summary'),
+            headers: await _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode == 200) {
+        return jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      print("❌ Lỗi lấy thống kê: $e");
+    }
+    return null;
+  }
+
+  // === CẢM BIẾN & LỊCH TRÌNH ===
+
   static Future<bool> getStatus(String deviceId) async {
     try {
-      final url = '${Constants.baseUrl}/device/$deviceId';
-      print("🚀 DEBUG: Calling getDeviceStatus: $url");
       final response = await http.get(
-        Uri.parse(url),
-        headers: {
-          "Bypass-Tunnel-Reminder": "true",
-          "ngrok-skip-browser-warning": "true",
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        },
+        Uri.parse('${Constants.baseUrl}/device/$deviceId'),
+        headers: await _authHeaders(),
       );
       if (response.statusCode == 200) {
-        var data = jsonDecode(response.body);
+        final data = jsonDecode(response.body);
         return data['status'];
       }
     } catch (e) {
@@ -151,21 +452,16 @@ class ApiService {
     return false;
   }
 
-  // Lấy dữ liệu cảm biến mới nhất
   static Future<Map<String, dynamic>?> getSensorData() async {
     try {
-      final url = '${Constants.baseUrl}/sensors/latest';
-      print("🚀 DEBUG: Calling getLatestSensorData: $url");
-      final response = await http.get(
-        Uri.parse(url),
-        headers: {
-          "Bypass-Tunnel-Reminder": "true",
-          "ngrok-skip-browser-warning": "true",
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        },
-      ).timeout(const Duration(seconds: 15));
+      final response = await http
+          .get(
+            Uri.parse('${Constants.baseUrl}/sensors/latest'),
+            headers: await _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
       if (response.statusCode == 200) {
-        return jsonDecode(response.body);
+        return jsonDecode(utf8.decode(response.bodyBytes));
       }
     } catch (e) {
       print("Lỗi lấy dữ liệu cảm biến: $e");
@@ -173,21 +469,16 @@ class ApiService {
     return null;
   }
 
-  // Lấy danh sách lịch trình
   static Future<List<dynamic>> getSchedules() async {
     try {
-      final url = '${Constants.baseUrl}/schedules';
-      print("🚀 DEBUG: Calling getSchedules: $url");
-      final response = await http.get(
-        Uri.parse(url),
-        headers: {
-          "Bypass-Tunnel-Reminder": "true",
-          "ngrok-skip-browser-warning": "true",
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        },
-      ).timeout(const Duration(seconds: 15));
+      final response = await http
+          .get(
+            Uri.parse('${Constants.baseUrl}/schedules'),
+            headers: await _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
       if (response.statusCode == 200) {
-        return jsonDecode(response.body);
+        return jsonDecode(utf8.decode(response.bodyBytes));
       }
     } catch (e) {
       print("Lỗi lấy danh sách lịch trình: $e");
@@ -195,21 +486,15 @@ class ApiService {
     return [];
   }
 
-  // Tạo mới lịch trình
   static Future<bool> createSchedule(Map<String, dynamic> scheduleData) async {
     try {
-      final url = '${Constants.baseUrl}/schedules';
-      print("🚀 DEBUG: Calling createSchedule: $url");
-      final response = await http.post(
-        Uri.parse(url),
-        headers: {
-          "Content-Type": "application/json",
-          "Bypass-Tunnel-Reminder": "true",
-          "ngrok-skip-browser-warning": "true",
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        },
-        body: jsonEncode(scheduleData),
-      ).timeout(const Duration(seconds: 15));
+      final response = await http
+          .post(
+            Uri.parse('${Constants.baseUrl}/schedules'),
+            headers: await _authHeaders(json: true),
+            body: jsonEncode(scheduleData),
+          )
+          .timeout(const Duration(seconds: 15));
       return response.statusCode == 200 || response.statusCode == 201;
     } catch (e) {
       print("Lỗi tạo lịch trình: $e");
@@ -217,19 +502,14 @@ class ApiService {
     return false;
   }
 
-  // Xóa lịch trình
   static Future<bool> deleteSchedule(String scheduleId) async {
     try {
-      final url = '${Constants.baseUrl}/schedules/$scheduleId';
-      print("🚀 DEBUG: Calling deleteSchedule: $url");
-      final response = await http.delete(
-        Uri.parse(url),
-        headers: {
-          "Bypass-Tunnel-Reminder": "true",
-          "ngrok-skip-browser-warning": "true",
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        },
-      ).timeout(const Duration(seconds: 15));
+      final response = await http
+          .delete(
+            Uri.parse('${Constants.baseUrl}/schedules/$scheduleId'),
+            headers: await _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
       return response.statusCode == 200;
     } catch (e) {
       print("Lỗi xóa lịch trình: $e");
@@ -237,14 +517,14 @@ class ApiService {
     return false;
   }
 
-  // Bật/tắt trạng thái lịch trình
   static Future<bool> toggleSchedule(String scheduleId) async {
     try {
-      final response = await http.put(
-        Uri.parse('${Constants.baseUrl}/schedules/$scheduleId/toggle'),
-        headers: {"Bypass-Tunnel-Reminder": "true",
-          "ngrok-skip-browser-warning": "true"},
-      ).timeout(const Duration(seconds: 15));
+      final response = await http
+          .put(
+            Uri.parse('${Constants.baseUrl}/schedules/$scheduleId/toggle'),
+            headers: await _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
       return response.statusCode == 200;
     } catch (e) {
       print("Lỗi đổi trạng thái lịch trình: $e");
@@ -253,7 +533,7 @@ class ApiService {
   }
 
   // --- TRỢ LÝ AI ---
-  // Gửi lệnh giọng nói dạng text lên Backend (kèm tên AI, session & voice để pre-warm TTS)
+
   static Future<Map<String, dynamic>?> sendVoiceCommand(
     String text, {
     String assistantName = 'Nova',
@@ -261,20 +541,19 @@ class ApiService {
     String voice = 'edge_female',
   }) async {
     try {
-      final response = await http.post(
-        Uri.parse('${Constants.baseUrl}/ai/chat'),
-        headers: {
-          ..._defaultHeaders,
-          "Content-Type": "application/json; charset=UTF-8",
-        },
-        body: jsonEncode({
-          "message": text,
-          "assistant_name": assistantName,
-          "session_id": sessionId,
-          "voice": voice,
-        }),
-      ).timeout(const Duration(seconds: 24));
-      
+      final response = await http
+          .post(
+            Uri.parse('${Constants.baseUrl}/ai/chat'),
+            headers: await _authHeaders(json: true),
+            body: jsonEncode({
+              "message": text,
+              "assistant_name": assistantName,
+              "session_id": sessionId,
+              "voice": voice,
+            }),
+          )
+          .timeout(const Duration(seconds: 24));
+
       if (response.statusCode == 200) {
         return jsonDecode(utf8.decode(response.bodyBytes));
       }
@@ -284,37 +563,33 @@ class ApiService {
     return null;
   }
 
-  // Xóa lịch sử hội thoại để bắt đầu chủ đề mới
   static Future<bool> resetAiChat({String sessionId = 'default'}) async {
     try {
-      final response = await http.post(
-        Uri.parse('${Constants.baseUrl}/ai/reset'),
-        headers: {
-          ..._defaultHeaders,
-          "Content-Type": "application/json; charset=UTF-8",
-        },
-        body: jsonEncode({"session_id": sessionId}),
-      ).timeout(const Duration(seconds: 8));
+      final response = await http
+          .post(
+            Uri.parse('${Constants.baseUrl}/ai/reset'),
+            headers: await _authHeaders(json: true),
+            body: jsonEncode({"session_id": sessionId}),
+          )
+          .timeout(const Duration(seconds: 8));
       return response.statusCode == 200;
     } catch (_) {
       return false;
     }
   }
 
-  // Tổng hợp giọng nói tự nhiên từ Backend (Edge Neural / Google / Piper Neural)
   static Future<({Uint8List bytes, String mimeType})?> synthesizeSpeech(
     String text, {
     String voice = 'edge_female',
   }) async {
     try {
-      final response = await http.post(
-        Uri.parse('${Constants.baseUrl}/ai/tts'),
-        headers: {
-          ..._defaultHeaders,
-          "Content-Type": "application/json; charset=UTF-8",
-        },
-        body: jsonEncode({"text": text, "voice": voice}),
-      ).timeout(const Duration(seconds: 16));
+      final response = await http
+          .post(
+            Uri.parse('${Constants.baseUrl}/ai/tts'),
+            headers: await _authHeaders(json: true),
+            body: jsonEncode({"text": text, "voice": voice}),
+          )
+          .timeout(const Duration(seconds: 16));
 
       if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
         final contentType = response.headers['content-type'] ?? 'audio/mpeg';
@@ -328,15 +603,16 @@ class ApiService {
 
   // === ESP32-CAM ===
 
-  // Lấy IP Camera động từ Server
   static Future<Map<String, dynamic>?> getCameraStatus() async {
     try {
-      final response = await http.get(
-        Uri.parse('${Constants.baseUrl}/camera/status'),
-        headers: _defaultHeaders,
-      ).timeout(const Duration(seconds: 10));
+      final response = await http
+          .get(
+            Uri.parse('${Constants.baseUrl}/camera/status'),
+            headers: await _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 10));
       if (response.statusCode == 200) {
-        return jsonDecode(response.body);
+        return jsonDecode(utf8.decode(response.bodyBytes));
       }
     } catch (e) {
       print("❌ Lỗi lấy Camera status: $e");
@@ -344,14 +620,15 @@ class ApiService {
     return null;
   }
 
-  // Bật/Tắt Flash LED trên ESP32-CAM (qua MQTT từ Server)
   static Future<bool> controlCameraFlash(bool turnOn) async {
     try {
-      final response = await http.post(
-        Uri.parse('${Constants.baseUrl}/camera/flash'),
-        headers: {..._defaultHeaders, "Content-Type": "application/json"},
-        body: jsonEncode({"action": turnOn ? "on" : "off"}),
-      ).timeout(const Duration(seconds: 10));
+      final response = await http
+          .post(
+            Uri.parse('${Constants.baseUrl}/camera/flash'),
+            headers: await _authHeaders(json: true),
+            body: jsonEncode({"action": turnOn ? "on" : "off"}),
+          )
+          .timeout(const Duration(seconds: 10));
       return response.statusCode == 200;
     } catch (e) {
       print("❌ Lỗi điều khiển Flash: $e");

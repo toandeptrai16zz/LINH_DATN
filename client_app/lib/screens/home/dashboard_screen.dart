@@ -22,6 +22,7 @@ import '../../widgets/env_info_card.dart';
 import '../../widgets/liquid_glass.dart';
 import '../auth/login_screen.dart';
 import '../automation/schedule_screen.dart';
+import '../device/ac_control_sheet.dart';
 import '../device/share_device_screen.dart';
 
 typedef JsonMap = Map<String, dynamic>;
@@ -1094,6 +1095,7 @@ class _HomeTabState extends State<_HomeTab> {
   String currentHum = "--";
   StreamSubscription? _wsSubscription;
   List<JsonMap> devices = [];
+  List<JsonMap> pendingInvites = [];
 
   @override
   void initState() {
@@ -1109,7 +1111,7 @@ class _HomeTabState extends State<_HomeTab> {
 
   void _connectWebSocket() {
     final ws = WebSocketService();
-    ws.connect();
+    ws.connect(forceReconnect: true);
     _wsSubscription = ws.stream.listen((payload) {
       if (!mounted) return;
       final event = payload['event'] ?? payload['type'] ?? 'unknown';
@@ -1122,8 +1124,15 @@ class _HomeTabState extends State<_HomeTab> {
         });
       } else if (event == 'device_update') {
         final idx = devices.indexWhere((d) => d['device_id'] == data['device_id']);
-        if (idx != -1) {
-          setState(() => devices[idx]['status'] = data['status'] as bool? ?? false);
+        if (idx != -1 && data is Map) {
+          setState(() {
+            devices[idx]['status'] = data['status'] as bool? ?? devices[idx]['status'];
+            for (final key in ['temperature', 'value', 'ac_mode', 'fan_speed', 'swing', 'ir_config']) {
+              if (data.containsKey(key) && data[key] != null) {
+                devices[idx][key] = data[key];
+              }
+            }
+          });
         }
       } else if (event == 'device_added') {
         final id = data['device_id'] as String?;
@@ -1137,6 +1146,8 @@ class _HomeTabState extends State<_HomeTab> {
         }
       } else if (event == 'device_deleted') {
         setState(() => devices.removeWhere((d) => d['device_id'] == data['device_id']));
+      } else if (event == 'share_invite' || event == 'share_updated' || event == 'share_revoked') {
+        _loadAllDevices();
       } else if (event == 'ai_alert') {
         final msg = payload['message']?.toString() ?? "Thông báo từ AI SmartHome";
         final alertType = payload['alert_type']?.toString() ?? 'info';
@@ -1179,29 +1190,94 @@ class _HomeTabState extends State<_HomeTab> {
   }
 
   Future<void> _loadAllDevices() async {
-    final allDevices = await ApiService.getAllDevices();
-    final sensorData = await ApiService.getSensorData();
-    if (mounted) {
-      setState(() {
-        devices = allDevices;
-        if (sensorData != null) {
-          currentTemp = sensorData['temperature']?.toString() ?? "--";
-          currentHum = sensorData['humidity']?.toString() ?? "--";
-        }
-        isLoading = false;
-      });
-    }
+    final results = await Future.wait([
+      ApiService.getAllDevices(),
+      ApiService.getSensorData(),
+      ApiService.getPendingShareInvites(),
+    ]);
+    if (!mounted) return;
+    final allDevices = results[0] as List<JsonMap>;
+    final sensorData = results[1] as JsonMap?;
+    final invites = results[2] as List<JsonMap>;
+
+    setState(() {
+      devices = allDevices;
+      pendingInvites = invites;
+      if (sensorData != null) {
+        currentTemp = sensorData['temperature']?.toString() ?? "--";
+        currentHum = sensorData['humidity']?.toString() ?? "--";
+      }
+      isLoading = false;
+    });
+  }
+
+  Future<void> _respondInvite(String shareId, bool accept) async {
+    final res = await ApiService.respondToShareInvite(shareId, accept);
+    if (!mounted) return;
+    showLiquidGlassSnackBar(
+      context,
+      res['message']?.toString() ?? '',
+      isSuccess: res['success'] == true,
+      isError: res['success'] != true,
+    );
+    _loadAllDevices();
   }
 
   Future<void> _toggleDevice(String deviceId, bool newState) async {
     final idx = devices.indexWhere((d) => d['device_id'] == deviceId);
     if (idx == -1) return;
+    if ((devices[idx]['access_role'] ?? 'owner') == 'view') {
+      showLiquidGlassSnackBar(
+        context,
+        "Bạn chỉ có quyền XEM thiết bị này, không thể điều khiển.",
+        isError: true,
+      );
+      return;
+    }
     setState(() => devices[idx]['status'] = newState);
-    if (!await ApiService.toggleDevice(deviceId, newState) && mounted) {
+    final res = await ApiService.toggleDeviceDetailed(deviceId, newState);
+    if (!mounted) return;
+    if (res['success'] == true) {
+      if (res['data'] is Map) {
+        setState(() => devices[idx].addAll(JsonMap.from(res['data'] as Map)));
+      }
+    } else {
       setState(() => devices[idx]['status'] = !newState);
-      showLiquidGlassSnackBar(context, "Không thể gửi lệnh điều khiển!", isError: true);
+      showLiquidGlassSnackBar(
+        context,
+        res['message']?.toString() ?? "Không thể gửi lệnh điều khiển!",
+        isError: true,
+      );
     }
   }
+
+  void _openAcControlSheet(JsonMap device) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (_) => AcControlSheet(
+        device: device,
+        indoorTemp: currentTemp,
+        indoorHum: currentHum,
+        onUpdated: (updated) {
+          if (!mounted) return;
+          final idx = devices.indexWhere((d) => d['device_id'] == updated['device_id']);
+          if (idx != -1) {
+            setState(() => devices[idx].addAll(updated));
+          }
+        },
+      ),
+    );
+  }
+
+  String _acModeLabel(String? mode) => switch (mode) {
+        'dry' => 'Hút ẩm',
+        'fan' => 'Quạt gió',
+        'heat' => 'Sưởi ấm',
+        'auto' => 'Tự động',
+        _ => 'Làm lạnh',
+      };
 
   IconData _getIcon(String? type) => switch (type) {
         'light' || 'led' => Icons.lightbulb_rounded,
@@ -1334,6 +1410,9 @@ class _HomeTabState extends State<_HomeTab> {
     final id = device['device_id'] as String? ?? '';
     final name = device['name'] as String? ?? id;
     final room = device['room'] as String? ?? 'Phòng Khách';
+    final isAc = (device['type']?.toString().toLowerCase() ?? '') == 'ac';
+    final accessRole = device['access_role']?.toString() ?? 'owner';
+    final canManage = accessRole == 'owner' || accessRole == 'admin';
 
     showModalBottomSheet(
       context: context,
@@ -1362,6 +1441,49 @@ class _HomeTabState extends State<_HomeTab> {
                 style: TextStyle(color: Colors.white.withValues(alpha: 0.60), fontSize: 12.5),
               ),
               const SizedBox(height: 16),
+              if (isAc) ...[
+                LiquidGlassButton(
+                  borderRadius: 16,
+                  opacity: 0.24,
+                  tint: const Color(0xFF22D3EE),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _openAcControlSheet(device);
+                  },
+                  child: const Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.thermostat_rounded, color: Colors.white, size: 19),
+                      SizedBox(width: 8),
+                      Text(
+                        "Chỉnh nhiệt độ & Cấu hình IR",
+                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
+              if (canManage) ...[
+                LiquidGlassButton(
+                  borderRadius: 16,
+                  opacity: 0.16,
+                  tint: const Color(0xFF818CF8),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _showEditDeviceDialog(device);
+                  },
+                  child: const Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.edit_rounded, color: Colors.white, size: 18),
+                      SizedBox(width: 8),
+                      Text("Sửa thông tin thiết bị", style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
               LiquidGlassButton(
                 borderRadius: 16,
                 opacity: 0.16,
@@ -1371,7 +1493,11 @@ class _HomeTabState extends State<_HomeTab> {
                   Navigator.push(
                     context,
                     CupertinoPageRoute(
-                      builder: (_) => ShareDeviceScreen(deviceName: name, roomName: room),
+                      builder: (_) => ShareDeviceScreen(
+                        deviceId: id,
+                        deviceName: name,
+                        roomName: room,
+                      ),
                     ),
                   );
                 },
@@ -1380,35 +1506,41 @@ class _HomeTabState extends State<_HomeTab> {
                   children: [
                     Icon(Icons.share_rounded, color: Colors.white, size: 19),
                     SizedBox(width: 8),
-                    Text("Chia sẻ thiết bị", style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                    Text("Chia sẻ thiết bị qua Gmail", style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
                   ],
                 ),
               ),
-              const SizedBox(height: 10),
-              LiquidGlassButton(
-                borderRadius: 16,
-                opacity: 0.22,
-                tint: const Color(0xFFFB7185),
-                onTap: () async {
-                  Navigator.pop(ctx);
-                  final ok = await ApiService.deleteDevice(id);
-                  if (!mounted) return;
-                  if (ok) {
-                    setState(() => devices.removeWhere((d) => d['device_id'] == id));
-                    showLiquidGlassSnackBar(context, "Đã xóa $name", isSuccess: true);
-                  } else {
-                    showLiquidGlassSnackBar(context, "Không thể xóa thiết bị", isError: true);
-                  }
-                },
-                child: const Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.delete_outline_rounded, color: Color(0xFFFDA4AF), size: 19),
-                    SizedBox(width: 8),
-                    Text("Xóa thiết bị", style: TextStyle(color: Color(0xFFFDA4AF), fontWeight: FontWeight.w600)),
-                  ],
+              if (canManage) ...[
+                const SizedBox(height: 10),
+                LiquidGlassButton(
+                  borderRadius: 16,
+                  opacity: 0.22,
+                  tint: const Color(0xFFFB7185),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    final res = await ApiService.deleteDeviceDetailed(id);
+                    if (!mounted) return;
+                    if (res['success'] == true) {
+                      setState(() => devices.removeWhere((d) => d['device_id'] == id));
+                      showLiquidGlassSnackBar(context, "Đã xóa $name", isSuccess: true);
+                    } else {
+                      showLiquidGlassSnackBar(
+                        context,
+                        res['message']?.toString() ?? "Không thể xóa thiết bị",
+                        isError: true,
+                      );
+                    }
+                  },
+                  child: const Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.delete_outline_rounded, color: Color(0xFFFDA4AF), size: 19),
+                      SizedBox(width: 8),
+                      Text("Xóa thiết bị", style: TextStyle(color: Color(0xFFFDA4AF), fontWeight: FontWeight.w600)),
+                    ],
+                  ),
                 ),
-              ),
+              ],
             ],
           ),
         ),
@@ -1416,12 +1548,20 @@ class _HomeTabState extends State<_HomeTab> {
     );
   }
 
-  void _showAddDeviceDialog() {
-    final nameCtrl = TextEditingController();
-    final idCtrl = TextEditingController();
-    final roomCtrl = TextEditingController(text: "Phòng Khách");
-    String selectedType = "light";
+  void _showEditDeviceDialog(JsonMap device) {
+    final id = device['device_id']?.toString() ?? '';
+    final nameCtrl = TextEditingController(text: device['name']?.toString() ?? '');
+    final roomCtrl = TextEditingController(text: device['room']?.toString() ?? 'Phòng Khách');
+    String selectedType = device['type']?.toString() ?? 'light';
+    if (selectedType == 'led') selectedType = 'light';
+    final irCfg = device['ir_config'];
+    String irProtocol = (irCfg is Map ? irCfg['protocol']?.toString() : null) ?? 'DAIKIN';
+    final irNodeCtrl = TextEditingController(
+      text: (irCfg is Map ? irCfg['ir_node_id']?.toString() : null) ?? 'esp_ir_1',
+    );
     bool saving = false;
+
+    const protocols = ['DAIKIN', 'PANASONIC', 'LG', 'SAMSUNG', 'MITSUBISHI', 'GREE', 'CASPER', 'COOLIX'];
 
     showModalBottomSheet(
       context: context,
@@ -1440,117 +1580,342 @@ class _HomeTabState extends State<_HomeTab> {
             blur: 30,
             opacity: 0.18,
             padding: const EdgeInsets.all(22),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  widget.tr('add_device'),
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 19,
-                    fontWeight: FontWeight.bold,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    "Sửa thiết bị ($id)",
+                    style: const TextStyle(color: Colors.white, fontSize: 18.5, fontWeight: FontWeight.bold),
                   ),
-                ),
-                const SizedBox(height: 14),
-                LiquidGlassTextField(
-                  controller: nameCtrl,
-                  hintText: "Tên thiết bị (vd: Đèn Bàn)",
-                  prefixIcon: Icons.label_outline_rounded,
-                ),
-                const SizedBox(height: 10),
-                LiquidGlassTextField(
-                  controller: idCtrl,
-                  hintText: "Device ID (vd: led_3)",
-                  prefixIcon: Icons.memory_rounded,
-                ),
-                const SizedBox(height: 10),
-                LiquidGlassTextField(
-                  controller: roomCtrl,
-                  hintText: "Phòng (vd: Phòng Khách)",
-                  prefixIcon: Icons.meeting_room_outlined,
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    ('light', 'Đèn', Icons.lightbulb_rounded),
-                    ('fan', 'Quạt', Icons.mode_fan_off_rounded),
-                    ('ac', 'Điều hòa', Icons.ac_unit_rounded),
-                    ('door', 'Cửa', Icons.lock_rounded),
-                  ].map((item) {
-                    final active = selectedType == item.$1;
-                    return GestureDetector(
-                      onTap: () => setSheetState(() => selectedType = item.$1),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 180),
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(14),
-                          color: active
-                              ? const Color(0xFF38BDF8).withValues(alpha: 0.30)
-                              : Colors.white.withValues(alpha: 0.08),
-                          border: Border.all(
+                  const SizedBox(height: 14),
+                  LiquidGlassTextField(
+                    controller: nameCtrl,
+                    hintText: "Tên thiết bị",
+                    prefixIcon: Icons.label_outline_rounded,
+                  ),
+                  const SizedBox(height: 10),
+                  LiquidGlassTextField(
+                    controller: roomCtrl,
+                    hintText: "Phòng",
+                    prefixIcon: Icons.meeting_room_outlined,
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ('light', 'Đèn', Icons.lightbulb_rounded),
+                      ('fan', 'Quạt', Icons.mode_fan_off_rounded),
+                      ('ac', 'Điều hòa', Icons.ac_unit_rounded),
+                      ('door', 'Cửa', Icons.lock_rounded),
+                    ].map((item) {
+                      final active = selectedType == item.$1;
+                      return GestureDetector(
+                        onTap: () => setSheetState(() => selectedType = item.$1),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(14),
                             color: active
-                                ? const Color(0xFF38BDF8)
-                                : Colors.white.withValues(alpha: 0.16),
+                                ? const Color(0xFF38BDF8).withValues(alpha: 0.30)
+                                : Colors.white.withValues(alpha: 0.08),
+                            border: Border.all(
+                              color: active ? const Color(0xFF38BDF8) : Colors.white.withValues(alpha: 0.16),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(item.$3, size: 15, color: active ? Colors.white : Colors.white70),
+                              const SizedBox(width: 6),
+                              Text(
+                                item.$2,
+                                style: TextStyle(
+                                  color: active ? Colors.white : Colors.white70,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(item.$3, size: 15, color: active ? Colors.white : Colors.white70),
-                            const SizedBox(width: 6),
-                            Text(
-                              item.$2,
+                      );
+                    }).toList(),
+                  ),
+                  if (selectedType == 'ac') ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      "Hãng điều hòa (Node IR)",
+                      style: TextStyle(color: Colors.white.withValues(alpha: 0.7), fontSize: 12),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: protocols.map((p) {
+                        final sel = irProtocol == p;
+                        return GestureDetector(
+                          onTap: () => setSheetState(() => irProtocol = p),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(10),
+                              color: sel
+                                  ? const Color(0xFF818CF8).withValues(alpha: 0.34)
+                                  : Colors.white.withValues(alpha: 0.08),
+                              border: Border.all(
+                                color: sel ? const Color(0xFFA5B4FC) : Colors.white.withValues(alpha: 0.15),
+                              ),
+                            ),
+                            child: Text(
+                              p,
                               style: TextStyle(
-                                color: active ? Colors.white : Colors.white70,
-                                fontSize: 12.5,
+                                color: sel ? Colors.white : Colors.white70,
+                                fontSize: 11.5,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
-                          ],
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 18),
-                LiquidGlassButton(
-                  tint: const Color(0xFF38BDF8),
-                  opacity: 0.34,
-                  isLoading: saving,
-                  onTap: () async {
-                    if (nameCtrl.text.trim().isEmpty || idCtrl.text.trim().isEmpty) {
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 10),
+                    LiquidGlassTextField(
+                      controller: irNodeCtrl,
+                      hintText: "IR Node ID (vd: esp_ir_1)",
+                      prefixIcon: Icons.router_rounded,
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  LiquidGlassButton(
+                    tint: const Color(0xFF38BDF8),
+                    opacity: 0.34,
+                    isLoading: saving,
+                    onTap: () async {
+                      if (nameCtrl.text.trim().isEmpty) return;
+                      setSheetState(() => saving = true);
+                      final payload = <String, dynamic>{
+                        "name": nameCtrl.text.trim(),
+                        "room": roomCtrl.text.trim().isEmpty ? "Phòng Khách" : roomCtrl.text.trim(),
+                        "type": selectedType,
+                        if (selectedType == 'ac') "ir_protocol": irProtocol,
+                        if (selectedType == 'ac') "ir_node_id": irNodeCtrl.text.trim(),
+                      };
+                      final res = await ApiService.updateDeviceDetailed(id, payload);
+                      if (ctx.mounted) Navigator.pop(ctx);
+                      if (!mounted) return;
                       showLiquidGlassSnackBar(
                         context,
-                        "Vui lòng nhập Tên thiết bị và Device ID",
-                        isError: true,
+                        res['message']?.toString() ?? '',
+                        isSuccess: res['success'] == true,
+                        isError: res['success'] != true,
                       );
-                      return;
-                    }
-                    setSheetState(() => saving = true);
-                    final ok = await ApiService.createDevice({
-                      "device_id": idCtrl.text.trim(),
-                      "name": nameCtrl.text.trim(),
-                      "type": selectedType,
-                      "room": roomCtrl.text.trim().isEmpty ? "Phòng Khách" : roomCtrl.text.trim(),
-                    });
-                    if (ctx.mounted) Navigator.pop(ctx);
-                    if (!mounted) return;
-                    if (ok) {
-                      showLiquidGlassSnackBar(context, "Đã thêm thiết bị mới!", isSuccess: true);
-                      _loadAllDevices();
-                    } else {
-                      showLiquidGlassSnackBar(context, "Không thể thêm thiết bị", isError: true);
-                    }
-                  },
-                  child: Text(
-                    widget.tr('add_now'),
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                      if (res['success'] == true) _loadAllDevices();
+                    },
+                    child: const Text(
+                      "Lưu thay đổi",
+                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showAddDeviceDialog() {
+    final nameCtrl = TextEditingController();
+    final idCtrl = TextEditingController();
+    final roomCtrl = TextEditingController(text: "Phòng Khách");
+    final irNodeCtrl = TextEditingController(text: "esp_ir_1");
+    String selectedType = "light";
+    String selectedIrProtocol = "DAIKIN";
+    bool saving = false;
+    const protocols = ['DAIKIN', 'PANASONIC', 'LG', 'SAMSUNG', 'MITSUBISHI', 'GREE', 'CASPER', 'COOLIX'];
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (sheetCtx, setSheetState) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            14,
+            0,
+            14,
+            MediaQuery.of(ctx).viewInsets.bottom + 14,
+          ),
+          child: LiquidGlassBox(
+            borderRadius: 30,
+            blur: 30,
+            opacity: 0.18,
+            padding: const EdgeInsets.all(22),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    widget.tr('add_device'),
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 19,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  LiquidGlassTextField(
+                    controller: nameCtrl,
+                    hintText: "Tên thiết bị (vd: Điều hòa Phòng Khách)",
+                    prefixIcon: Icons.label_outline_rounded,
+                  ),
+                  const SizedBox(height: 10),
+                  LiquidGlassTextField(
+                    controller: idCtrl,
+                    hintText: "Device ID (vd: ac_1, led_3)",
+                    prefixIcon: Icons.memory_rounded,
+                  ),
+                  const SizedBox(height: 10),
+                  LiquidGlassTextField(
+                    controller: roomCtrl,
+                    hintText: "Phòng (vd: Phòng Khách)",
+                    prefixIcon: Icons.meeting_room_outlined,
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ('light', 'Đèn', Icons.lightbulb_rounded),
+                      ('fan', 'Quạt', Icons.mode_fan_off_rounded),
+                      ('ac', 'Điều hòa', Icons.ac_unit_rounded),
+                      ('door', 'Cửa', Icons.lock_rounded),
+                    ].map((item) {
+                      final active = selectedType == item.$1;
+                      return GestureDetector(
+                        onTap: () => setSheetState(() => selectedType = item.$1),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(14),
+                            color: active
+                                ? const Color(0xFF38BDF8).withValues(alpha: 0.30)
+                                : Colors.white.withValues(alpha: 0.08),
+                            border: Border.all(
+                              color: active
+                                  ? const Color(0xFF38BDF8)
+                                  : Colors.white.withValues(alpha: 0.16),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(item.$3, size: 15, color: active ? Colors.white : Colors.white70),
+                              const SizedBox(width: 6),
+                              Text(
+                                item.$2,
+                                style: TextStyle(
+                                  color: active ? Colors.white : Colors.white70,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                  if (selectedType == 'ac') ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      "Giao thức Hồng ngoại (IR Blaster Node)",
+                      style: TextStyle(color: Colors.white.withValues(alpha: 0.72), fontSize: 12.5),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: protocols.map((p) {
+                        final sel = selectedIrProtocol == p;
+                        return GestureDetector(
+                          onTap: () => setSheetState(() => selectedIrProtocol = p),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(10),
+                              color: sel
+                                  ? const Color(0xFF818CF8).withValues(alpha: 0.35)
+                                  : Colors.white.withValues(alpha: 0.08),
+                              border: Border.all(
+                                color: sel ? const Color(0xFFA5B4FC) : Colors.white.withValues(alpha: 0.16),
+                              ),
+                            ),
+                            child: Text(
+                              p,
+                              style: TextStyle(
+                                color: sel ? Colors.white : Colors.white70,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 10),
+                    LiquidGlassTextField(
+                      controller: irNodeCtrl,
+                      hintText: "IR Node ID (vd: esp_ir_1)",
+                      prefixIcon: Icons.router_rounded,
+                    ),
+                  ],
+                  const SizedBox(height: 18),
+                  LiquidGlassButton(
+                    tint: const Color(0xFF38BDF8),
+                    opacity: 0.34,
+                    isLoading: saving,
+                    onTap: () async {
+                      if (nameCtrl.text.trim().isEmpty || idCtrl.text.trim().isEmpty) {
+                        showLiquidGlassSnackBar(
+                          context,
+                          "Vui lòng nhập Tên thiết bị và Device ID",
+                          isError: true,
+                        );
+                        return;
+                      }
+                      setSheetState(() => saving = true);
+                      final ok = await ApiService.createDevice({
+                        "device_id": idCtrl.text.trim(),
+                        "name": nameCtrl.text.trim(),
+                        "type": selectedType,
+                        "room": roomCtrl.text.trim().isEmpty ? "Phòng Khách" : roomCtrl.text.trim(),
+                        if (selectedType == 'ac') "temperature": 25,
+                        if (selectedType == 'ac') "ir_protocol": selectedIrProtocol,
+                        if (selectedType == 'ac') "ir_node_id": irNodeCtrl.text.trim(),
+                      });
+                      if (ctx.mounted) Navigator.pop(ctx);
+                      if (!mounted) return;
+                      if (ok) {
+                        showLiquidGlassSnackBar(context, "Đã thêm thiết bị mới!", isSuccess: true);
+                        _loadAllDevices();
+                      } else {
+                        showLiquidGlassSnackBar(context, "Không thể thêm thiết bị", isError: true);
+                      }
+                    },
+                    child: Text(
+                      widget.tr('add_now'),
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -1717,6 +2082,86 @@ class _HomeTabState extends State<_HomeTab> {
                 ),
               ],
             ),
+            if (pendingInvites.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              ...pendingInvites.map((inv) {
+                final shareId = inv['id']?.toString() ?? '';
+                final devName = inv['device_name']?.toString() ?? 'Thiết bị';
+                final ownerName = inv['owner_name']?.toString() ?? inv['owner_email']?.toString() ?? '';
+                final roleStr = switch (inv['role']) {
+                  'admin' => 'Quản trị',
+                  'control' => 'Điều khiển',
+                  _ => 'Chỉ xem',
+                };
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: LiquidGlassBox(
+                    borderRadius: 20,
+                    blur: 18,
+                    tint: const Color(0xFF34D399),
+                    opacity: 0.18,
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.mark_email_unread_rounded, color: Color(0xFF6EE7B7), size: 19),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                "Lời mời chia sẻ thiết bị qua Gmail",
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13.5,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          "$ownerName muốn chia sẻ \"$devName\" (Quyền: $roleStr)",
+                          style: TextStyle(color: Colors.white.withValues(alpha: 0.8), fontSize: 12.5),
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: LiquidGlassButton(
+                                borderRadius: 12,
+                                padding: const EdgeInsets.symmetric(vertical: 8),
+                                opacity: 0.12,
+                                onTap: () => _respondInvite(shareId, false),
+                                child: const Text(
+                                  "Từ chối",
+                                  style: TextStyle(color: Colors.white70, fontSize: 12.5, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: LiquidGlassButton(
+                                borderRadius: 12,
+                                padding: const EdgeInsets.symmetric(vertical: 8),
+                                tint: const Color(0xFF34D399),
+                                opacity: 0.34,
+                                onTap: () => _respondInvite(shareId, true),
+                                child: const Text(
+                                  "Chấp nhận",
+                                  style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.bold),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }),
+            ],
             const SizedBox(height: 24),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1822,18 +2267,45 @@ class _HomeTabState extends State<_HomeTab> {
             final d = list[i];
             final id = d['device_id'] as String? ?? '';
             final name = d['name'] as String? ?? id;
+            final type = (d['type'] as String? ?? '').toLowerCase();
+            final isAc = type == 'ac';
             final isOn = d['status'] as bool? ?? false;
-            final color = _getColor(d['type'] as String?);
+            final color = _getColor(type);
+            final accessRole = d['access_role']?.toString() ?? 'owner';
+            final isShared = d['is_shared'] == true;
+            final isReadOnly = accessRole == 'view';
+
+            String statusText;
+            String? badgeText;
+            Color? badgeColor;
+
+            if (isAc) {
+              final rawTemp = d['temperature'] ?? d['value'] ?? 25;
+              final tempInt = (rawTemp is num ? rawTemp.round() : int.tryParse(rawTemp.toString()) ?? 25).clamp(16, 30);
+              final modeLabel = _acModeLabel(d['ac_mode']?.toString());
+              statusText = isOn ? "$tempInt°C • $modeLabel" : "Đã tắt • $tempInt°C";
+              badgeText = isReadOnly ? "Chỉ xem" : "$tempInt°C";
+              badgeColor = isReadOnly ? const Color(0xFF818CF8) : const Color(0xFF38BDF8);
+            } else {
+              statusText = isOn
+                  ? (widget.lang == 'en' ? "Active" : "Đang bật")
+                  : (widget.lang == 'en' ? "Off" : "Đã tắt");
+              if (isShared) {
+                badgeText = isReadOnly ? "Chỉ xem" : "Chia sẻ";
+                badgeColor = isReadOnly ? const Color(0xFF818CF8) : const Color(0xFF34D399);
+              }
+            }
+
             return DeviceCard(
               name: name,
               room: room,
-              icon: _getIcon(d['type'] as String?),
+              icon: _getIcon(type),
               isOn: isOn,
               activeColor: color,
-              statusText: isOn
-                  ? (widget.lang == 'en' ? "Active" : "Đang bật")
-                  : (widget.lang == 'en' ? "Off" : "Đã tắt"),
-              onTap: () => _toggleDevice(id, !isOn),
+              statusText: statusText,
+              badgeText: badgeText,
+              badgeColor: badgeColor,
+              onTap: isAc ? () => _openAcControlSheet(d) : () => _toggleDevice(id, !isOn),
               onLongPress: () => _showDeviceActions(d),
               onToggle: (v) => _toggleDevice(id, v),
             );
@@ -1846,241 +2318,329 @@ class _HomeTabState extends State<_HomeTab> {
   }
 }
 
-class _AnalyticsTab extends StatelessWidget {
+class _AnalyticsTab extends StatefulWidget {
   final String lang;
   final Function(String) tr;
   final AppThemeColors theme;
   const _AnalyticsTab({required this.lang, required this.tr, required this.theme});
 
-  static const _weeklyValues = [
-    ('T2', 0.48, '5.2'),
-    ('T3', 0.62, '6.8'),
-    ('T4', 0.55, '6.0'),
-    ('T5', 0.78, '8.5'),
-    ('T6', 0.68, '7.4'),
-    ('T7', 0.90, '9.8'),
-    ('CN', 0.72, '7.9'),
-  ];
+  @override
+  State<_AnalyticsTab> createState() => _AnalyticsTabState();
+}
 
-  static const _deviceUsage = [
-    ('Điều hòa Phòng Khách', '18.4 kWh', 0.68, Color(0xFF38BDF8), Icons.ac_unit_rounded),
-    ('Hệ thống Đèn LED', '11.2 kWh', 0.44, Color(0xFFFBBF24), Icons.lightbulb_rounded),
-    ('Quạt Thông Minh', '7.6 kWh', 0.30, Color(0xFF34D399), Icons.mode_fan_off_rounded),
-    ('ESP32-CAM & Cảm biến', '5.3 kWh', 0.22, Color(0xFF818CF8), Icons.videocam_rounded),
-  ];
+class _AnalyticsTabState extends State<_AnalyticsTab> {
+  bool _loading = true;
+  double _totalKwh = 0.0;
+  int _totalEvents = 0;
+  int _activeDevices = 0;
+  int _totalDevices = 0;
+  List<Map<String, dynamic>> _weekly = [];
+  List<Map<String, dynamic>> _devices = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSummary();
+  }
+
+  Future<void> _loadSummary() async {
+    final data = await ApiService.getAnalyticsSummary();
+    if (!mounted) return;
+    if (data != null) {
+      setState(() {
+        _totalKwh = (data['total_kwh'] as num?)?.toDouble() ?? 0.0;
+        _totalEvents = (data['total_events'] as num?)?.toInt() ?? 0;
+        _activeDevices = (data['active_devices'] as num?)?.toInt() ?? 0;
+        _totalDevices = (data['total_devices'] as num?)?.toInt() ?? 0;
+        _weekly = (data['weekly'] as List<dynamic>? ?? [])
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+        _devices = (data['devices'] as List<dynamic>? ?? [])
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+        _loading = false;
+      });
+    } else {
+      setState(() => _loading = false);
+    }
+  }
+
+  IconData _iconForType(String type) => switch (type) {
+        'ac' => Icons.ac_unit_rounded,
+        'fan' => Icons.mode_fan_off_rounded,
+        'light' || 'led' => Icons.lightbulb_rounded,
+        'door' => Icons.lock_rounded,
+        _ => Icons.devices_rounded,
+      };
+
+  Color _colorForType(String type) => switch (type) {
+        'ac' => const Color(0xFF38BDF8),
+        'fan' => const Color(0xFF34D399),
+        'light' || 'led' => const Color(0xFFFBBF24),
+        'door' => const Color(0xFF818CF8),
+        _ => const Color(0xFF7DD3FC),
+      };
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
-      physics: const BouncingScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 115),
-      children: [
-        Text(
-          tr('analytics_title'),
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 24,
-            fontWeight: FontWeight.bold,
-            letterSpacing: -0.4,
-          ),
-        ),
-        const SizedBox(height: 16),
-        LiquidGlassBox(
-          borderRadius: 26,
-          tint: const Color(0xFF38BDF8),
-          opacity: 0.22,
-          padding: const EdgeInsets.all(22),
-          child: Row(
+    return RefreshIndicator(
+      color: const Color(0xFF38BDF8),
+      backgroundColor: const Color(0xFF111B2E),
+      onRefresh: _loadSummary,
+      child: ListView(
+        physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 115),
+        children: [
+          Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    tr('total_power'),
-                    style: TextStyle(color: Colors.white.withValues(alpha: 0.75), fontSize: 13.5),
-                  ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    "42.5 kWh",
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 32,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF34D399).withValues(alpha: 0.22),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: const Text(
-                      "↓ 8.4% so với tuần trước",
-                      style: TextStyle(
-                        color: Color(0xFF6EE7B7),
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: const Color(0xFFFBBF24).withValues(alpha: 0.18),
-                  border: Border.all(color: const Color(0xFFFBBF24).withValues(alpha: 0.5)),
-                ),
-                child: const Icon(Icons.bolt_rounded, color: Color(0xFFFBBF24), size: 36),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 18),
-        LiquidGlassBox(
-          borderRadius: 26,
-          opacity: 0.13,
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
               Text(
-                tr('weekly_usage'),
+                widget.tr('analytics_title'),
                 style: const TextStyle(
                   color: Colors.white,
-                  fontSize: 16,
+                  fontSize: 24,
                   fontWeight: FontWeight.bold,
+                  letterSpacing: -0.4,
                 ),
               ),
-              const SizedBox(height: 18),
-              SizedBox(
-                height: 135,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: _weeklyValues.map((day) {
-                    final isPeak = day.$2 >= 0.85;
-                    return Column(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        Text(
-                          day.$3,
-                          style: TextStyle(
-                            color: Colors.white.withValues(alpha: 0.55),
-                            fontSize: 10.5,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Container(
-                          width: 24,
-                          height: 86 * day.$2,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(10),
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: isPeak
-                                  ? [const Color(0xFF38BDF8), const Color(0xFF818CF8)]
-                                  : [
-                                      const Color(0xFF38BDF8).withValues(alpha: 0.65),
-                                      const Color(0xFF38BDF8).withValues(alpha: 0.18),
-                                    ],
-                            ),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: isPeak ? 0.45 : 0.18),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          day.$1,
-                          style: TextStyle(
-                            color: isPeak ? const Color(0xFF7DD3FC) : Colors.white70,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    );
-                  }).toList(),
-                ),
+              LiquidGlassButton(
+                borderRadius: 14,
+                padding: const EdgeInsets.all(9),
+                opacity: 0.14,
+                onTap: _loadSummary,
+                child: const Icon(Icons.refresh_rounded, color: Colors.white70, size: 18),
               ),
             ],
           ),
-        ),
-        const SizedBox(height: 18),
-        Text(
-          tr('device_usage'),
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 17,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        const SizedBox(height: 12),
-        ..._deviceUsage.map((item) => Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: LiquidGlassBox(
-                borderRadius: 20,
-                opacity: 0.11,
-                padding: const EdgeInsets.all(14),
-                child: Row(
+          const SizedBox(height: 16),
+          LiquidGlassBox(
+            borderRadius: 26,
+            tint: const Color(0xFF38BDF8),
+            opacity: 0.22,
+            padding: const EdgeInsets.all(22),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: item.$4.withValues(alpha: 0.20),
-                        borderRadius: BorderRadius.circular(13),
-                      ),
-                      child: Icon(item.$5, color: item.$4, size: 20),
+                    Text(
+                      "${widget.tr('total_power')} (7 ngày)",
+                      style: TextStyle(color: Colors.white.withValues(alpha: 0.75), fontSize: 13.5),
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text(
-                                item.$1,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 14,
-                                ),
-                              ),
-                              Text(
-                                item.$2,
-                                style: TextStyle(
-                                  color: item.$4,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 13,
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(6),
-                            child: LinearProgressIndicator(
-                              value: item.$3,
-                              minHeight: 6,
-                              backgroundColor: Colors.white.withValues(alpha: 0.10),
-                              valueColor: AlwaysStoppedAnimation<Color>(item.$4),
-                            ),
-                          ),
-                        ],
+                    const SizedBox(height: 4),
+                    Text(
+                      "${_totalKwh.toStringAsFixed(2)} kWh",
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 30,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF34D399).withValues(alpha: 0.22),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        "$_activeDevices/$_totalDevices đang bật • $_totalEvents lượt thao tác",
+                        style: const TextStyle(
+                          color: Color(0xFF6EE7B7),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ],
                 ),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: const Color(0xFFFBBF24).withValues(alpha: 0.18),
+                    border: Border.all(color: const Color(0xFFFBBF24).withValues(alpha: 0.5)),
+                  ),
+                  child: const Icon(Icons.bolt_rounded, color: Color(0xFFFBBF24), size: 34),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 18),
+          LiquidGlassBox(
+            borderRadius: 26,
+            opacity: 0.13,
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  widget.tr('weekly_usage'),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                if (_loading)
+                  const SizedBox(
+                    height: 120,
+                    child: Center(child: CircularProgressIndicator(color: Color(0xFF38BDF8))),
+                  )
+                else
+                  SizedBox(
+                    height: 135,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: _weekly.map((day) {
+                        final ratio = ((day['ratio'] as num?)?.toDouble() ?? 0.08).clamp(0.06, 1.0);
+                        final kwh = (day['kwh'] as num?)?.toDouble() ?? 0.0;
+                        final label = day['label']?.toString() ?? '';
+                        final isPeak = ratio >= 0.85 && kwh > 0;
+                        return Column(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            Text(
+                              kwh.toStringAsFixed(1),
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.55),
+                                fontSize: 10.5,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Container(
+                              width: 24,
+                              height: 86 * ratio,
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(10),
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: isPeak
+                                      ? [const Color(0xFF38BDF8), const Color(0xFF818CF8)]
+                                      : [
+                                          const Color(0xFF38BDF8).withValues(alpha: 0.65),
+                                          const Color(0xFF38BDF8).withValues(alpha: 0.18),
+                                        ],
+                                ),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: isPeak ? 0.45 : 0.18),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              label,
+                              style: TextStyle(
+                                color: isPeak ? const Color(0xFF7DD3FC) : Colors.white70,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        );
+                      }).toList(),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 18),
+          Text(
+            widget.tr('device_usage'),
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 17,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (_devices.isEmpty && !_loading)
+            const LiquidGlassBox(
+              borderRadius: 20,
+              opacity: 0.10,
+              padding: EdgeInsets.all(20),
+              child: Center(
+                child: Text("Chưa có dữ liệu thống kê thiết bị.", style: TextStyle(color: Colors.white60)),
               ),
-            )),
-      ],
+            )
+          else
+            ..._devices.map((item) {
+              final type = item['type']?.toString().toLowerCase() ?? 'unknown';
+              final color = _colorForType(type);
+              final icon = _iconForType(type);
+              final kwh = (item['kwh'] as num?)?.toDouble() ?? 0.0;
+              final events = (item['events'] as num?)?.toInt() ?? 0;
+              final ratio = ((item['ratio'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0);
+
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: LiquidGlassBox(
+                  borderRadius: 20,
+                  opacity: 0.11,
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: color.withValues(alpha: 0.20),
+                          borderRadius: BorderRadius.circular(13),
+                        ),
+                        child: Icon(icon, color: color, size: 20),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    item['name']?.toString() ?? '',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 14,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                Text(
+                                  "${kwh.toStringAsFixed(2)} kWh • $events lượt",
+                                  style: TextStyle(
+                                    color: color,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(6),
+                              child: LinearProgressIndicator(
+                                value: ratio,
+                                minHeight: 6,
+                                backgroundColor: Colors.white.withValues(alpha: 0.10),
+                                valueColor: AlwaysStoppedAnimation<Color>(color),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+        ],
+      ),
     );
   }
 }
