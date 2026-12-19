@@ -253,8 +253,12 @@ class ApiService {
   }
 
   // --- TRỢ LÝ AI ---
-  // Gửi lệnh giọng nói dạng text lên Backend
-  static Future<Map<String, dynamic>?> sendVoiceCommand(String text) async {
+  // Gửi lệnh giọng nói dạng text lên Backend (kèm tên AI & session để giữ mạch trò chuyện)
+  static Future<Map<String, dynamic>?> sendVoiceCommand(
+    String text, {
+    String assistantName = 'Nova',
+    String sessionId = 'default',
+  }) async {
     try {
       final response = await http.post(
         Uri.parse('${Constants.baseUrl}/ai/chat'),
@@ -262,7 +266,11 @@ class ApiService {
           ..._defaultHeaders,
           "Content-Type": "application/json; charset=UTF-8",
         },
-        body: jsonEncode({"message": text}),
+        body: jsonEncode({
+          "message": text,
+          "assistant_name": assistantName,
+          "session_id": sessionId,
+        }),
       ).timeout(const Duration(seconds: 22));
       
       if (response.statusCode == 200) {

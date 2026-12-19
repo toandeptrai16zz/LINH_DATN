@@ -18,6 +18,7 @@ from typing import Any
 
 import httpx
 from app.core.config import settings
+from app.services.context_service import get_vietnam_time_context, get_outdoor_weather
 
 
 def normalize_vi(text: str) -> str:
@@ -203,9 +204,47 @@ class SmartHomeIntentModel:
 class LocalSmartHomeAI:
     def __init__(self):
         self.intent_model = SmartHomeIntentModel(TRAINING_SAMPLES)
+        self._histories: dict[str, list[dict[str, str]]] = defaultdict(list)
+
+    def _get_history(self, session_id: str) -> list[dict[str, str]]:
+        return self._histories[session_id][-6:]
+
+    def _push_history(self, session_id: str, user_msg: str, reply: str) -> None:
+        hist = self._histories[session_id]
+        hist.append({"role": "user", "content": user_msg})
+        hist.append({"role": "assistant", "content": reply})
+        if len(hist) > 10:
+            self._histories[session_id] = hist[-10:]
 
     def _override_intent_by_strong_signals(self, norm: str, predicted: str) -> str:
         """Đảm bảo độ chính xác gần như tuyệt đối với từ khóa hành động rõ ràng."""
+        if any(
+            k in norm
+            for k in (
+                "may gio",
+                "gio roi",
+                "hom nay ngay",
+                "hom nay thu",
+                "ngay may",
+                "thu may",
+                "what time",
+                "what date",
+            )
+        ):
+            return "query_time"
+        if any(
+            k in norm
+            for k in (
+                "ngoai troi",
+                "thoi tiet",
+                "co mua khong",
+                "troi mua",
+                "troi nang",
+                "weather",
+                "outside",
+            )
+        ):
+            return "query_weather"
         if any(k in norm for k in ("nhiet do", "do am", "bao nhieu do", "temperature", "humidity")):
             return "query_sensor"
         if any(
@@ -341,6 +380,11 @@ class LocalSmartHomeAI:
         message: str,
         all_devices: list[dict[str, Any]],
         sensor: dict[str, Any] | None,
+        *,
+        assistant_name: str = "Nova",
+        session_id: str = "default",
+        time_ctx: dict[str, Any] | None = None,
+        weather_ctx: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         if not settings.OLLAMA_MODEL:
             return None
@@ -350,40 +394,57 @@ class LocalSmartHomeAI:
                 for d in all_devices
             ]
             sensor_str = (
-                f"Nhiệt độ {sensor.get('temperature', '--')} độ C, độ ẩm {sensor.get('humidity', '--')} phần trăm"
+                f"Nhiệt độ trong nhà {sensor.get('temperature', '--')} độ C, độ ẩm {sensor.get('humidity', '--')} phần trăm"
                 if sensor
-                else "Chưa có dữ liệu cảm biến"
+                else "Chưa có dữ liệu cảm biến trong nhà"
+            )
+            time_str = time_ctx["summary"] if time_ctx else ""
+            weather_str = (
+                weather_ctx["summary"] if weather_ctx else "Chưa cập nhật thời tiết ngoài trời"
             )
             prompt = (
-                "Bạn là trợ lý nhà thông minh người Việt tên Nhà, nói chuyện tự nhiên, thân thiện như người thân trong nhà.\n"
-                f"Cảm biến hiện tại: {sensor_str}.\n"
+                f"Bạn tên là {assistant_name}, một trợ lý nhà thông minh người Việt cực kỳ tự nhiên, duyên dáng và thân thiện như bạn thân.\n"
+                f"Thời gian hiện tại: {time_str}.\n"
+                f"Thời tiết ngoài trời: {weather_str}\n"
+                f"Cảm biến trong nhà: {sensor_str}.\n"
                 "Danh sách thiết bị hiện có:\n"
                 + ("\n".join(dev_lines) if dev_lines else "Chưa có thiết bị nào")
-                + "\n\nQUY TẮC BẮT BUỘC:\n"
-                "1. Nếu người dùng yêu cầu bật hoặc tắt thiết bị, BẮT BUỘC điền đúng các ID thiết bị từ danh sách vào mảng `device_id` và `action` là true (bật) hoặc false (tắt). Nếu bảo tắt hết đèn thì liệt kê toàn bộ ID đèn.\n"
-                "2. Câu `reply` phải tự nhiên như người Việt nói chuyện hằng ngày (1 đến 2 câu ngắn, ấm áp, KHÔNG dịch thô kiểu máy, KHÔNG dùng emoji).\n"
-                "3. Nếu người dùng chỉ chào hỏi, tán gẫu hoặc hỏi trạng thái/nhiệt độ thì đặt `device_id` là [] và `action` là null.\n"
-                'Ví dụ 1: User: "tối quá bật đèn phòng khách giúp với" -> {"device_id": ["led_1"], "action": true, "reply": "Mình bật đèn phòng khách lên cho sáng rồi nhé."}\n'
-                'Ví dụ 2: User: "buồn ngủ rồi tắt hết đèn đi" -> {"device_id": ["led_1", "led_2"], "action": false, "reply": "Mình tắt hết đèn rồi, chúc bạn ngủ ngon nha."}\n'
+                + "\n\nCÁCH TRẢ LỜI:\n"
+                f"1. Xưng hô tự nhiên ('mình' - 'bạn', nếu người dùng gọi tên '{assistant_name}' hoặc hỏi tên thì nhớ tên mình là {assistant_name}). Trò chuyện thoải mái, hài hước, đồng cảm khi người dùng tán gẫu vu vơ, hỏi ngày giờ, hỏi thời tiết ngoài trời.\n"
+                "2. Câu `reply` phải ngắn gọn (1 đến 2 câu), đúng giọng văn nói tiếng Việt mượt mà, KHÔNG dịch thô kiểu máy, KHÔNG dùng emoji hay markdown để đọc thành tiếng thật tự nhiên.\n"
+                "3. CHỈ điền `device_id` và `action` (true/false) khi người dùng thực sự muốn bật hoặc tắt thiết bị có trong danh sách. Nếu chỉ trò chuyện, hỏi giờ, hỏi thời tiết hoặc hỏi trạng thái thì đặt `device_id`: [] và `action`: null.\n"
+                'Ví dụ 1: User: "tối quá bật đèn phòng khách giúp với" -> {"device_id": ["led_1"], "action": true, "reply": "Mình bật đèn phòng khách lên cho sáng rồi nha."}\n'
+                'Ví dụ 2: User: "mấy giờ rồi em" -> {"device_id": [], "action": null, "reply": "Bây giờ là ' + (time_ctx["time"] if time_ctx else "12:00") + ' rồi bạn ơi."}\n'
+                'Ví dụ 3: User: "buồn ngủ quá tắt hết đèn đi" -> {"device_id": ["led_1", "led_2"], "action": false, "reply": "Mình tắt hết đèn rồi đó, chúc bạn ngủ thật ngon nhé."}\n'
                 'Chỉ trả về đúng 1 JSON hợp lệ: {"device_id": [...], "action": true/false/null, "reply": "..."}'
             )
+
+            messages = [{"role": "system", "content": prompt}]
+            messages.extend(self._get_history(session_id))
+            messages.append({"role": "user", "content": message})
+
             async with httpx.AsyncClient(timeout=20.0) as client:
                 res = await client.post(
                     f"{settings.OLLAMA_URL.rstrip('/')}/api/chat",
                     json={
                         "model": settings.OLLAMA_MODEL,
                         "stream": False,
-                        "format": "json",
+                        "format": {
+                            "type": "object",
+                            "properties": {
+                                "device_id": {"type": "array", "items": {"type": "string"}},
+                                "action": {"type": ["boolean", "null"]},
+                                "reply": {"type": "string"},
+                            },
+                            "required": ["device_id", "action", "reply"],
+                        },
                         "keep_alive": "60m",
                         "options": {
-                            "temperature": 0.45,
+                            "temperature": 0.65,
                             "num_ctx": 2048,
-                            "num_predict": 120,
+                            "num_predict": 220,
                         },
-                        "messages": [
-                            {"role": "system", "content": prompt},
-                            {"role": "user", "content": message},
-                        ],
+                        "messages": messages,
                     },
                 )
                 if res.status_code == 200:
@@ -401,11 +462,24 @@ class LocalSmartHomeAI:
         message: str,
         all_devices: list[dict[str, Any]],
         sensor: dict[str, Any] | None = None,
+        *,
+        assistant_name: str = "Nova",
+        session_id: str = "default",
     ) -> dict[str, Any]:
-        # 1. Nếu người dùng cấu hình OLLAMA_MODEL -> ưu tiên Local LLM trên GPU (giọng văn tự nhiên)
-        ollama_res = await self._try_ollama(message, all_devices, sensor)
+        time_ctx = get_vietnam_time_context()
+        weather_ctx = await get_outdoor_weather()
+
+        # 1. Ưu tiên Local LLM (Ollama Qwen2.5-3B trên GPU) để trò chuyện tự nhiên + nhớ ngữ cảnh
+        ollama_res = await self._try_ollama(
+            message,
+            all_devices,
+            sensor,
+            assistant_name=assistant_name,
+            session_id=session_id,
+            time_ctx=time_ctx,
+            weather_ctx=weather_ctx,
+        )
         if ollama_res and "reply" in ollama_res:
-            # Kiểm tra an toàn: nếu LLM quên điền device_id/action trên câu lệnh bật/tắt rõ ràng -> bổ sung từ NLU
             valid_ids = {d.get("device_id") for d in all_devices}
             llm_ids = ollama_res.get("device_id") or []
             if isinstance(llm_ids, str):
@@ -428,12 +502,28 @@ class LocalSmartHomeAI:
                     if matched:
                         ollama_res["device_id"] = [d["device_id"] for d in matched]
                         ollama_res["action"] = fallback_action
+
+            self._push_history(session_id, message, str(ollama_res.get("reply", "")))
             return ollama_res
 
-        # 2. Mặc định: Chạy mô hình Local SmartHome AI (huấn luyện sẵn, không cần API key)
+        # 2. Fallback: Local SmartHome NLU (khi chưa bật Ollama)
         norm = normalize_vi(message)
         raw_intent, conf = self.intent_model.predict(norm)
         intent = self._override_intent_by_strong_signals(norm, raw_intent)
+
+        if intent == "query_time":
+            reply = f"Bây giờ là {time_ctx['time']} {time_ctx['period']}, hôm nay là {time_ctx['weekday']} ngày {time_ctx['date']} nha."
+            self._push_history(session_id, message, reply)
+            return {"device_id": [], "action": None, "reply": reply, "engine": "local_ai", "intent": intent}
+
+        if intent == "query_weather":
+            reply = (
+                weather_ctx["summary"]
+                if weather_ctx
+                else "Mình tạm chưa kết nối được trạm thời tiết ngoài trời, bạn thử lại sau chút nhé."
+            )
+            self._push_history(session_id, message, reply)
+            return {"device_id": [], "action": None, "reply": reply, "engine": "local_ai", "intent": intent}
 
         # --- Hỏi cảm biến nhiệt độ / độ ẩm ---
         if intent == "query_sensor":

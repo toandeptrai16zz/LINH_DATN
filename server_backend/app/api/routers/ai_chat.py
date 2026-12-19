@@ -17,6 +17,8 @@ router = APIRouter()
 
 class ChatRequest(BaseModel):
     message: str
+    assistant_name: str = "Nova"
+    session_id: str = "default"
 
 
 class TTSRequest(BaseModel):
@@ -79,7 +81,13 @@ QUY TẮC:
             print(f"⚠️ Groq lỗi, fallback sang Local AI: {e}")
 
     if data is None:
-        data = await local_ai.chat(req.message, all_devices, sensor=latest_sensor)
+        data = await local_ai.chat(
+            req.message,
+            all_devices,
+            sensor=latest_sensor,
+            assistant_name=(req.assistant_name or "Nova").strip(),
+            session_id=(req.session_id or "default").strip(),
+        )
 
     device_ids = data.get("device_id")
     if isinstance(device_ids, str) and device_ids != "none":

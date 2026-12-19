@@ -26,7 +26,7 @@ class _LiquidMeshBackgroundState extends State<LiquidMeshBackground>
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 14),
+      duration: const Duration(seconds: 20),
     )..repeat(reverse: true);
   }
 
@@ -54,39 +54,41 @@ class _LiquidMeshBackgroundState extends State<LiquidMeshBackground>
             ),
           ),
         ),
-        AnimatedBuilder(
-          animation: _controller,
-          builder: (context, _) {
-            final t = _controller.value * 2 * math.pi;
-            return Stack(
-              children: [
-                _GlowOrb(
-                  alignment: Alignment(
-                    -0.75 + 0.25 * math.sin(t),
-                    -0.75 + 0.20 * math.cos(t),
+        RepaintBoundary(
+          child: AnimatedBuilder(
+            animation: _controller,
+            builder: (context, _) {
+              final t = _controller.value * 2 * math.pi;
+              return Stack(
+                children: [
+                  _GlowOrb(
+                    alignment: Alignment(
+                      -0.75 + 0.25 * math.sin(t),
+                      -0.75 + 0.20 * math.cos(t),
+                    ),
+                    size: 300,
+                    color: const Color(0xFF38BDF8).withValues(alpha: widget.isDark ? 0.30 : 0.40),
                   ),
-                  size: 320,
-                  color: const Color(0xFF38BDF8).withValues(alpha: widget.isDark ? 0.32 : 0.42),
-                ),
-                _GlowOrb(
-                  alignment: Alignment(
-                    0.80 + 0.20 * math.cos(t * 0.8),
-                    -0.10 + 0.28 * math.sin(t * 0.8),
+                  _GlowOrb(
+                    alignment: Alignment(
+                      0.80 + 0.20 * math.cos(t * 0.8),
+                      -0.10 + 0.28 * math.sin(t * 0.8),
+                    ),
+                    size: 280,
+                    color: const Color(0xFF818CF8).withValues(alpha: widget.isDark ? 0.26 : 0.34),
                   ),
-                  size: 300,
-                  color: const Color(0xFF818CF8).withValues(alpha: widget.isDark ? 0.28 : 0.36),
-                ),
-                _GlowOrb(
-                  alignment: Alignment(
-                    -0.25 + 0.30 * math.sin(t * 0.6),
-                    0.85 + 0.15 * math.cos(t * 0.6),
+                  _GlowOrb(
+                    alignment: Alignment(
+                      -0.25 + 0.30 * math.sin(t * 0.6),
+                      0.85 + 0.15 * math.cos(t * 0.6),
+                    ),
+                    size: 310,
+                    color: const Color(0xFF2DD4BF).withValues(alpha: widget.isDark ? 0.20 : 0.28),
                   ),
-                  size: 340,
-                  color: const Color(0xFF2DD4BF).withValues(alpha: widget.isDark ? 0.22 : 0.30),
-                ),
-              ],
-            );
-          },
+                ],
+              );
+            },
+          ),
         ),
         widget.child,
       ],
@@ -138,7 +140,7 @@ class LiquidGlassBox extends StatelessWidget {
     super.key,
     required this.child,
     this.borderRadius = 26,
-    this.blur = 24,
+    this.blur = 16,
     this.padding,
     this.tint = Colors.white,
     this.opacity = 0.14,
@@ -147,21 +149,22 @@ class LiquidGlassBox extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final effectiveBlur = blur.clamp(0.0, 20.0);
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(borderRadius),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.28),
-            blurRadius: 28,
-            offset: const Offset(0, 12),
+            color: Colors.black.withValues(alpha: 0.22),
+            blurRadius: 20,
+            offset: const Offset(0, 8),
           ),
         ],
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(borderRadius),
         child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
+          filter: ImageFilter.blur(sigmaX: effectiveBlur, sigmaY: effectiveBlur),
           child: Container(
             padding: padding,
             decoration: BoxDecoration(

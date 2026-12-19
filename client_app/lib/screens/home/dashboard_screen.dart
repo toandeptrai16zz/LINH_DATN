@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'package:awesome_notifications/awesome_notifications.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_mjpeg/flutter_mjpeg.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -112,19 +114,95 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String tr(String key) => _appData[_currentLang]?[key] ?? key;
 
   late stt.SpeechToText _speech;
+  final TextEditingController _aiTextController = TextEditingController();
   bool _isListening = false;
+  bool _isWakeListening = false;
+  bool _showAiPanel = false;
+  bool _wakeWordEnabled = true;
+  String _assistantName = "Nova";
   String _spokenText = "";
   String _aiReply = "";
   bool _isProcessingAI = false;
   String _targetLocaleId = "vi-VN";
   bool _speechInitialized = false;
+  Timer? _wakeRestartTimer;
+
+  bool get _supportsSpeechPlatform => !kIsWeb && (Platform.isIOS || Platform.isAndroid);
 
   @override
   void initState() {
     super.initState();
     _speech = stt.SpeechToText();
-    _initSpeech();
+    _loadAssistantPrefs();
     _loadUserInfo();
+  }
+
+  @override
+  void dispose() {
+    _wakeRestartTimer?.cancel();
+    _aiTextController.dispose();
+    try {
+      _speech.stop();
+    } catch (_) {}
+    super.dispose();
+  }
+
+  Future<void> _loadAssistantPrefs() async {
+    final name = await VoiceService.getAssistantName();
+    final wake = await VoiceService.getWakeWordEnabled();
+    if (!mounted) return;
+    setState(() {
+      _assistantName = name;
+      _wakeWordEnabled = wake;
+    });
+    await _initSpeech();
+    if (_wakeWordEnabled && _supportsSpeechPlatform && _speechInitialized) {
+      _scheduleWakeWordRestart(delayMs: 800);
+    }
+  }
+
+  Future<void> _updateAssistantName(String newName) async {
+    final cleaned = newName.trim();
+    if (cleaned.isEmpty) return;
+    await VoiceService.setAssistantName(cleaned);
+    if (!mounted) return;
+    setState(() => _assistantName = cleaned);
+    showLiquidGlassSnackBar(
+      context,
+      'Đã đổi tên trợ lý thành "$cleaned" — thử gọi "Hey $cleaned" nhé!',
+      isSuccess: true,
+    );
+  }
+
+  Future<void> _toggleWakeWord(bool enabled) async {
+    await VoiceService.setWakeWordEnabled(enabled);
+    if (!mounted) return;
+    setState(() => _wakeWordEnabled = enabled);
+    if (enabled) {
+      if (!_speechInitialized) await _initSpeech();
+      if (_speechInitialized && _supportsSpeechPlatform) {
+        _scheduleWakeWordRestart(delayMs: 300);
+        showLiquidGlassSnackBar(
+          context,
+          'Đã bật gọi rảnh tay: chỉ cần nói "Hey $_assistantName"',
+          isSuccess: true,
+        );
+      } else {
+        showLiquidGlassSnackBar(
+          context,
+          'Đã bật "Hey $_assistantName" (hoạt động tự động trên iPhone / Android)',
+        );
+      }
+    } else {
+      _wakeRestartTimer?.cancel();
+      if (_isWakeListening) {
+        try {
+          await _speech.stop();
+        } catch (_) {}
+        if (mounted) setState(() => _isWakeListening = false);
+      }
+      showLiquidGlassSnackBar(context, 'Đã tắt gọi rảnh tay');
+    }
   }
 
   Future<void> _loadUserInfo() async {
@@ -322,19 +400,38 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Future<void> _initSpeech() async {
+    if (!_supportsSpeechPlatform) return;
     try {
       _speechInitialized = await _speech.initialize(
         debugLogging: false,
         onStatus: (val) {
           if (val == 'done' || val == 'notListening') {
-            if (mounted) setState(() => _isListening = false);
-            if (_spokenText.trim().isNotEmpty && !_isProcessingAI) {
-              _processVoiceCommand(_spokenText);
+            if (_isListening) {
+              final captured = _spokenText.trim();
+              if (mounted) setState(() => _isListening = false);
+              if (captured.isNotEmpty && !_isProcessingAI) {
+                _processVoiceCommand(captured);
+              } else if (_wakeWordEnabled) {
+                _scheduleWakeWordRestart(delayMs: 700);
+              }
+            } else if (_isWakeListening) {
+              if (mounted) setState(() => _isWakeListening = false);
+              if (_wakeWordEnabled && !_isProcessingAI && !VoiceService.isSpeaking) {
+                _scheduleWakeWordRestart(delayMs: 700);
+              }
             }
           }
         },
         onError: (_) {
-          if (mounted) setState(() => _isListening = false);
+          if (mounted) {
+            setState(() {
+              _isListening = false;
+              _isWakeListening = false;
+            });
+          }
+          if (_wakeWordEnabled && !_isProcessingAI && !VoiceService.isSpeaking) {
+            _scheduleWakeWordRestart(delayMs: 1600);
+          }
         },
       );
       if (_speechInitialized) {
@@ -355,146 +452,352 @@ class _DashboardScreenState extends State<DashboardScreen> {
     } catch (_) {}
   }
 
-  void _listen() async {
-    if (!_isListening) {
-      if (!_speechInitialized) await _initSpeech();
-      if (_speechInitialized) {
-        setState(() {
-          _isListening = true;
-          _spokenText = "";
-          _aiReply = "";
-        });
-        await _speech.listen(
-          onResult: (val) {
-            if (mounted) setState(() => _spokenText = val.recognizedWords);
-          },
-          localeId: _targetLocaleId,
-          onDevice: false,
-          listenMode: stt.ListenMode.dictation,
-          pauseFor: const Duration(seconds: 5),
-          listenFor: const Duration(seconds: 30),
-          partialResults: true,
-          cancelOnError: true,
-        );
+  void _scheduleWakeWordRestart({int delayMs = 800}) {
+    _wakeRestartTimer?.cancel();
+    if (!_wakeWordEnabled || !_supportsSpeechPlatform || !_speechInitialized) return;
+    _wakeRestartTimer = Timer(Duration(milliseconds: delayMs), () {
+      if (!mounted || !_wakeWordEnabled || _isListening || _isProcessingAI || VoiceService.isSpeaking) {
+        return;
+      }
+      _startWakeWordListening();
+    });
+  }
+
+  Future<void> _startWakeWordListening() async {
+    if (!_supportsSpeechPlatform ||
+        !_speechInitialized ||
+        _isListening ||
+        _isWakeListening ||
+        _isProcessingAI ||
+        VoiceService.isSpeaking) {
+      return;
+    }
+    try {
+      if (mounted) setState(() => _isWakeListening = true);
+      await _speech.listen(
+        onResult: (val) {
+          if (!_isWakeListening || !mounted) return;
+          final hit = VoiceService.matchWakeWord(val.recognizedWords, _assistantName);
+          if (hit.triggered) {
+            _onWakeWordTriggered(hit.remainingCommand);
+          }
+        },
+        localeId: _targetLocaleId,
+        onDevice: false,
+        listenMode: stt.ListenMode.confirmation,
+        pauseFor: const Duration(seconds: 4),
+        listenFor: const Duration(seconds: 25),
+        partialResults: true,
+        cancelOnError: true,
+      );
+    } catch (_) {
+      if (mounted) setState(() => _isWakeListening = false);
+    }
+  }
+
+  Future<void> _onWakeWordTriggered(String inlineCommand) async {
+    _wakeRestartTimer?.cancel();
+    if (mounted) {
+      setState(() {
+        _isWakeListening = false;
+        _showAiPanel = true;
+        _spokenText = inlineCommand;
+        _aiReply = inlineCommand.isEmpty ? "Dạ, $_assistantName nghe đây!" : "";
+      });
+    }
+    try {
+      await _speech.stop();
+    } catch (_) {}
+
+    if (inlineCommand.trim().isNotEmpty) {
+      await _processVoiceCommand(inlineCommand.trim());
+    } else {
+      await VoiceService.speak("Dạ, $_assistantName nghe đây!");
+      if (mounted) {
+        await Future.delayed(const Duration(milliseconds: 220));
+        await _startActiveListening();
+      }
+    }
+  }
+
+  Future<void> _startActiveListening() async {
+    _wakeRestartTimer?.cancel();
+    await VoiceService.stop();
+    if (_isWakeListening) {
+      try {
+        await _speech.stop();
+      } catch (_) {}
+      if (mounted) setState(() => _isWakeListening = false);
+    }
+
+    if (!_speechInitialized) await _initSpeech();
+    if (!_speechInitialized) {
+      if (mounted) setState(() => _showAiPanel = true);
+      return;
+    }
+
+    if (mounted) {
+      setState(() {
+        _showAiPanel = true;
+        _isListening = true;
+        _spokenText = "";
+      });
+    }
+    try {
+      await _speech.listen(
+        onResult: (val) {
+          if (mounted) setState(() => _spokenText = val.recognizedWords);
+        },
+        localeId: _targetLocaleId,
+        onDevice: false,
+        listenMode: stt.ListenMode.dictation,
+        pauseFor: const Duration(seconds: 3),
+        listenFor: const Duration(seconds: 25),
+        partialResults: true,
+        cancelOnError: true,
+      );
+    } catch (_) {
+      if (mounted) setState(() => _isListening = false);
+    }
+  }
+
+  Future<void> _toggleActiveListening() async {
+    if (_isListening) {
+      final captured = _spokenText.trim();
+      if (mounted) setState(() => _isListening = false);
+      try {
+        await _speech.stop();
+      } catch (_) {}
+      if (captured.isNotEmpty && !_isProcessingAI) {
+        await _processVoiceCommand(captured);
       }
     } else {
-      if (mounted) setState(() => _isListening = false);
-      await _speech.stop();
+      await _startActiveListening();
     }
   }
 
   Future<void> _processVoiceCommand(String text) async {
+    final cleaned = text.trim();
+    if (cleaned.isEmpty) return;
+
+    _wakeRestartTimer?.cancel();
+    if (_isWakeListening || _isListening) {
+      try {
+        await _speech.stop();
+      } catch (_) {}
+    }
+
     setState(() {
+      _showAiPanel = true;
+      _isListening = false;
+      _isWakeListening = false;
       _isProcessingAI = true;
-      _aiReply = "Đang xử lý...";
-      _spokenText = text;
+      _aiReply = "$_assistantName đang nghĩ...";
+      _spokenText = cleaned;
     });
-    final result = await ApiService.sendVoiceCommand(text);
+
+    final result = await ApiService.sendVoiceCommand(
+      cleaned,
+      assistantName: _assistantName,
+      sessionId: _userEmail.isNotEmpty ? _userEmail : 'default',
+    );
     if (!mounted) return;
+
     if (result != null && result.containsKey('reply')) {
+      final replyText = result['reply'].toString();
       setState(() {
-        _aiReply = result['reply'];
+        _aiReply = replyText;
         _isProcessingAI = false;
-        _spokenText = "";
       });
-      await VoiceService.speak(result['reply'].toString());
+      await VoiceService.speak(replyText);
     } else {
       setState(() {
-        _aiReply = "Xin lỗi, tổng đài AI đang bận.";
+        _aiReply = "Xin lỗi, $_assistantName tạm thời chưa kết nối được máy chủ.";
         _isProcessingAI = false;
       });
     }
+
+    if (mounted && _wakeWordEnabled) {
+      _scheduleWakeWordRestart(delayMs: 650);
+    }
   }
 
-  void _showTextCommandDialog() {
-    final textController = TextEditingController();
-    showGeneralDialog(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: 'AIChat',
-      barrierColor: Colors.black54,
-      transitionDuration: const Duration(milliseconds: 240),
-      transitionBuilder: (_, anim, __, child) {
-        final curved = CurvedAnimation(parent: anim, curve: Curves.easeOutBack);
-        return FadeTransition(
-          opacity: anim,
-          child: ScaleTransition(
-            scale: Tween(begin: 0.92, end: 1.0).animate(curved),
-            child: child,
-          ),
-        );
-      },
-      pageBuilder: (ctx, _, __) => Center(
-        child: Material(
-          color: Colors.transparent,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: LiquidGlassBox(
-              borderRadius: 28,
-              blur: 28,
-              opacity: 0.18,
-              padding: const EdgeInsets.all(22),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Row(
-                    children: [
-                      Icon(Icons.auto_awesome_rounded, color: Color(0xFF38BDF8), size: 22),
-                      SizedBox(width: 10),
-                      Text(
-                        "Trợ lý AI SmartHome",
-                        style: TextStyle(
+  void _openAssistantPanel() {
+    setState(() => _showAiPanel = !_showAiPanel);
+    if (_showAiPanel && _supportsSpeechPlatform && !_isListening && !_isProcessingAI) {
+      _startActiveListening();
+    }
+  }
+
+  Widget _buildAssistantPanel() {
+    final quickPrompts = [
+      "Mấy giờ rồi?",
+      "Thời tiết ngoài trời?",
+      "Bật đèn phòng khách",
+      "Tắt hết đèn",
+    ];
+    return Container(
+      color: Colors.transparent,
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 94),
+      child: LiquidGlassBox(
+        borderRadius: 26,
+        blur: 18,
+        tint: _isListening ? const Color(0xFFA855F7) : const Color(0xFF38BDF8),
+        opacity: 0.18,
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 9,
+                  height: 9,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: _isListening
+                        ? const Color(0xFFEC4899)
+                        : _isProcessingAI
+                            ? const Color(0xFFFBBF24)
+                            : const Color(0xFF34D399),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _isListening
+                        ? "$_assistantName đang nghe..."
+                        : _isProcessingAI
+                            ? "$_assistantName đang trả lời..."
+                            : "Trợ lý $_assistantName",
+                    style: GoogleFonts.outfit(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 15,
+                    ),
+                  ),
+                ),
+                GestureDetector(
+                  onTap: _toggleActiveListening,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(12),
+                      color: (_isListening ? const Color(0xFFEC4899) : const Color(0xFF38BDF8))
+                          .withValues(alpha: 0.28),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _isListening ? Icons.stop_rounded : Icons.mic_rounded,
                           color: Colors.white,
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
+                          size: 15,
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  LiquidGlassTextField(
-                    controller: textController,
-                    hintText: "Ví dụ: bật đèn phòng ngủ",
-                    prefixIcon: Icons.chat_bubble_outline_rounded,
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: LiquidGlassButton(
-                          borderRadius: 16,
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          opacity: 0.10,
-                          onTap: () => Navigator.pop(ctx),
-                          child: const Text("Hủy", style: TextStyle(color: Colors.white70)),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: LiquidGlassButton(
-                          borderRadius: 16,
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          tint: const Color(0xFF38BDF8),
-                          opacity: 0.34,
-                          onTap: () {
-                            Navigator.pop(ctx);
-                            if (textController.text.trim().isNotEmpty) {
-                              _processVoiceCommand(textController.text.trim());
-                            }
-                          },
-                          child: const Text(
-                            "Gửi lệnh",
-                            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                        const SizedBox(width: 4),
+                        Text(
+                          _isListening ? "Xong" : "Nói",
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ],
+                ),
+                const SizedBox(width: 6),
+                GestureDetector(
+                  onTap: () {
+                    VoiceService.stop();
+                    setState(() {
+                      _showAiPanel = false;
+                      _aiReply = "";
+                      _spokenText = "";
+                    });
+                  },
+                  child: const Icon(Icons.close_rounded, color: Colors.white60, size: 20),
+                ),
+              ],
+            ),
+            if (_spokenText.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Text(
+                  "Bạn: \"$_spokenText\"",
+                  style: GoogleFonts.outfit(
+                    color: Colors.white70,
+                    fontStyle: FontStyle.italic,
+                    fontSize: 13.5,
+                  ),
+                ),
+              ),
+            if (_aiReply.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  "$_assistantName: $_aiReply",
+                  style: GoogleFonts.outfit(
+                    color: const Color(0xFF7DD3FC),
+                    fontWeight: FontWeight.w600,
+                    fontSize: 15,
+                  ),
+                ),
+              ),
+            const SizedBox(height: 12),
+            SizedBox(
+              height: 30,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: quickPrompts.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (_, idx) => GestureDetector(
+                  onTap: () => _processVoiceCommand(quickPrompts[idx]),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(14),
+                      color: Colors.white.withValues(alpha: 0.10),
+                      border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+                    ),
+                    child: Text(
+                      quickPrompts[idx],
+                      style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+                    ),
+                  ),
+                ),
               ),
             ),
-          ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: LiquidGlassTextField(
+                    controller: _aiTextController,
+                    hintText: 'Nhắn hoặc gọi "Hey $_assistantName"...',
+                    prefixIcon: Icons.auto_awesome_rounded,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                LiquidGlassButton(
+                  borderRadius: 16,
+                  padding: const EdgeInsets.all(14),
+                  tint: const Color(0xFF38BDF8),
+                  opacity: 0.34,
+                  onTap: () {
+                    final msg = _aiTextController.text.trim();
+                    if (msg.isNotEmpty) {
+                      _aiTextController.clear();
+                      _processVoiceCommand(msg);
+                    }
+                  },
+                  child: const Icon(Icons.send_rounded, color: Colors.white, size: 19),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );
@@ -510,6 +813,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
         theme: themeColors,
         userName: _userName,
         userAvatar: _userAvatar,
+        assistantName: _assistantName,
+        wakeWordEnabled: _wakeWordEnabled,
+        isWakeListening: _isWakeListening,
+        onAssistantPillTap: _openAssistantPanel,
       ),
       AutomationTab(lang: _currentLang, tr: tr, theme: themeColors),
       _AnalyticsTab(lang: _currentLang, tr: tr, theme: themeColors),
@@ -524,6 +831,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
         userEmail: _userEmail,
         userAvatar: _userAvatar,
         onSetPasswordTap: _showSetPasswordDialog,
+        assistantName: _assistantName,
+        wakeWordEnabled: _wakeWordEnabled,
+        onAssistantNameChanged: _updateAssistantName,
+        onWakeWordChanged: _toggleWakeWord,
       ),
     ];
 
@@ -562,14 +873,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
             Positioned(
               top: -18,
               child: GestureDetector(
-                onTap: _showTextCommandDialog,
-                onLongPress: _listen,
-                onLongPressUp: () {
-                  if (_isListening) {
-                    _speech.stop();
-                    setState(() => _isListening = false);
-                  }
-                },
+                onTap: _openAssistantPanel,
+                onLongPress: _toggleActiveListening,
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 240),
                   width: 60,
@@ -596,7 +901,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ],
                   ),
                   child: Icon(
-                    _isProcessingAI ? Icons.hourglass_top_rounded : Icons.mic_rounded,
+                    _isProcessingAI
+                        ? Icons.hourglass_top_rounded
+                        : (_isListening ? Icons.graphic_eq_rounded : Icons.mic_rounded),
                     color: Colors.white,
                     size: 28,
                   ),
@@ -606,53 +913,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ],
         ),
       ),
-      bottomSheet: _aiReply.isNotEmpty || _spokenText.isNotEmpty
-          ? Container(
-              color: Colors.transparent,
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 94),
-              child: LiquidGlassBox(
-                borderRadius: 24,
-                blur: 26,
-                opacity: 0.18,
-                padding: const EdgeInsets.all(18),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (_spokenText.isNotEmpty)
-                      Text(
-                        "Bạn: \"$_spokenText\"",
-                        style: GoogleFonts.outfit(
-                          color: Colors.white70,
-                          fontStyle: FontStyle.italic,
-                        ),
-                      ),
-                    if (_aiReply.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: Text(
-                          "Nhà: $_aiReply",
-                          style: GoogleFonts.outfit(
-                            color: const Color(0xFF7DD3FC),
-                            fontWeight: FontWeight.bold,
-                            fontSize: 15.5,
-                          ),
-                        ),
-                      ),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton(
-                        onPressed: () => setState(() {
-                          _aiReply = "";
-                          _spokenText = "";
-                        }),
-                        child: const Text("Đóng", style: TextStyle(color: Colors.white70)),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            )
+      bottomSheet: (_showAiPanel || _aiReply.isNotEmpty || _spokenText.isNotEmpty)
+          ? _buildAssistantPanel()
           : null,
     );
   }
@@ -695,12 +957,21 @@ class _HomeTab extends StatefulWidget {
   final AppThemeColors theme;
   final String userName;
   final String userAvatar;
+  final String assistantName;
+  final bool wakeWordEnabled;
+  final bool isWakeListening;
+  final VoidCallback onAssistantPillTap;
+
   const _HomeTab({
     required this.lang,
     required this.tr,
     required this.theme,
     required this.userName,
     required this.userAvatar,
+    required this.assistantName,
+    required this.wakeWordEnabled,
+    required this.isWakeListening,
+    required this.onAssistantPillTap,
   });
   @override
   State<_HomeTab> createState() => _HomeTabState();
@@ -1270,7 +1541,48 @@ class _HomeTabState extends State<_HomeTab> {
                 ),
               ],
             ),
-            const SizedBox(height: 22),
+            const SizedBox(height: 16),
+            GestureDetector(
+              onTap: widget.onAssistantPillTap,
+              child: LiquidGlassBox(
+                borderRadius: 18,
+                blur: 14,
+                tint: widget.wakeWordEnabled ? const Color(0xFF38BDF8) : Colors.white,
+                opacity: widget.wakeWordEnabled ? 0.16 : 0.10,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: widget.isWakeListening
+                            ? const Color(0xFF34D399)
+                            : widget.wakeWordEnabled
+                                ? const Color(0xFF38BDF8)
+                                : Colors.white38,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        widget.wakeWordEnabled
+                            ? 'Gọi "Hey ${widget.assistantName}" hoặc chạm để trò chuyện'
+                            : 'Chạm để trò chuyện với ${widget.assistantName}',
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.85),
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    const Icon(Icons.auto_awesome_rounded, color: Color(0xFF7DD3FC), size: 17),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
             Row(
               children: [
                 Expanded(
@@ -1673,6 +1985,10 @@ class _SettingsTab extends StatefulWidget {
   final String userEmail;
   final String userAvatar;
   final VoidCallback onSetPasswordTap;
+  final String assistantName;
+  final bool wakeWordEnabled;
+  final Future<void> Function(String) onAssistantNameChanged;
+  final Future<void> Function(bool) onWakeWordChanged;
 
   const _SettingsTab({
     required this.lang,
@@ -1685,6 +2001,10 @@ class _SettingsTab extends StatefulWidget {
     required this.userEmail,
     required this.userAvatar,
     required this.onSetPasswordTap,
+    required this.assistantName,
+    required this.wakeWordEnabled,
+    required this.onAssistantNameChanged,
+    required this.onWakeWordChanged,
   });
 
   @override
@@ -1721,6 +2041,109 @@ class _SettingsTabState extends State<_SettingsTab> {
       _faceIdEnabled = current?.biometricEnabled ?? true;
       _selectedVoiceId = voiceId;
     });
+  }
+
+  void _showAssistantNameSheet() {
+    final nameCtrl = TextEditingController(text: widget.assistantName);
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (sheetCtx) => Padding(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          0,
+          16,
+          MediaQuery.of(sheetCtx).viewInsets.bottom + 20,
+        ),
+        child: LiquidGlassBox(
+          borderRadius: 28,
+          blur: 20,
+          opacity: 0.18,
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.auto_awesome_rounded, color: Color(0xFF38BDF8), size: 22),
+                  SizedBox(width: 10),
+                  Text(
+                    "Đặt tên Trợ lý AI",
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Sau khi đặt tên, chỉ cần nói "Hey <tên>" để đánh thức trợ lý.',
+                style: TextStyle(color: Colors.white.withValues(alpha: 0.68), fontSize: 12.5),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: VoiceService.presetNames.map((preset) {
+                  final selected = preset.toLowerCase() == widget.assistantName.toLowerCase();
+                  return GestureDetector(
+                    onTap: () => nameCtrl.text = preset,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(14),
+                        color: selected
+                            ? const Color(0xFF38BDF8).withValues(alpha: 0.30)
+                            : Colors.white.withValues(alpha: 0.08),
+                        border: Border.all(
+                          color: selected
+                              ? const Color(0xFF38BDF8)
+                              : Colors.white.withValues(alpha: 0.16),
+                        ),
+                      ),
+                      child: Text(
+                        preset,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 14),
+              LiquidGlassTextField(
+                controller: nameCtrl,
+                hintText: "Nhập tên bạn thích (vd: Nova, Mimi...)",
+                prefixIcon: Icons.badge_outlined,
+              ),
+              const SizedBox(height: 16),
+              LiquidGlassButton(
+                tint: const Color(0xFF38BDF8),
+                opacity: 0.34,
+                borderRadius: 16,
+                onTap: () async {
+                  final next = nameCtrl.text.trim();
+                  if (next.isEmpty) return;
+                  Navigator.pop(sheetCtx);
+                  await widget.onAssistantNameChanged(next);
+                },
+                child: const Text(
+                  "Lưu tên trợ lý",
+                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   void _showVoicePickerSheet() {
@@ -2307,6 +2730,69 @@ class _SettingsTabState extends State<_SettingsTab> {
           ),
         ),
         _sectionLabel(widget.tr('general')),
+        GestureDetector(
+          onTap: _showAssistantNameSheet,
+          child: LiquidGlassBox(
+            borderRadius: 20,
+            opacity: 0.12,
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                const Icon(Icons.auto_awesome_rounded, color: Color(0xFF38BDF8)),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        "Tên Trợ lý AI",
+                        style: TextStyle(color: Colors.white, fontSize: 15),
+                      ),
+                      Text(
+                        '${widget.assistantName}  •  Gọi: "Hey ${widget.assistantName}"',
+                        style: const TextStyle(color: Colors.white54, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(Icons.chevron_right_rounded, color: Colors.white54),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        LiquidGlassBox(
+          borderRadius: 20,
+          opacity: 0.12,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          child: Row(
+            children: [
+              const Icon(Icons.hearing_rounded, color: Color(0xFF34D399)),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Gọi rảnh tay ("Hey ${widget.assistantName}")',
+                      style: const TextStyle(color: Colors.white, fontSize: 15),
+                    ),
+                    const Text(
+                      "Tự bật trợ lý khi nghe gọi tên, không cần tì nút",
+                      style: TextStyle(color: Colors.white54, fontSize: 11.5),
+                    ),
+                  ],
+                ),
+              ),
+              CupertinoSwitch(
+                value: widget.wakeWordEnabled,
+                activeTrackColor: const Color(0xFF34D399),
+                onChanged: (v) => widget.onWakeWordChanged(v),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
         GestureDetector(
           onTap: _showVoicePickerSheet,
           child: LiquidGlassBox(
