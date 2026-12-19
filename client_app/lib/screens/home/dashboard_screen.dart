@@ -4,6 +4,7 @@ import 'package:awesome_notifications/awesome_notifications.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_mjpeg/flutter_mjpeg.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -126,6 +127,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String _targetLocaleId = "vi-VN";
   bool _speechInitialized = false;
   Timer? _wakeRestartTimer;
+  Timer? _wakeDebounceTimer;
+  String _pendingWakeCommand = "";
+  bool _wakeHitPending = false;
+  int _speechSessionGen = 0;
 
   bool get _supportsSpeechPlatform => !kIsWeb && (Platform.isIOS || Platform.isAndroid);
 
@@ -140,6 +145,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   void dispose() {
     _wakeRestartTimer?.cancel();
+    _wakeDebounceTimer?.cancel();
     _aiTextController.dispose();
     try {
       _speech.stop();
@@ -406,23 +412,34 @@ class _DashboardScreenState extends State<DashboardScreen> {
         debugLogging: false,
         onStatus: (val) {
           if (val == 'done' || val == 'notListening') {
+            if (_wakeHitPending) {
+              _wakeDebounceTimer?.cancel();
+              final pending = _pendingWakeCommand;
+              _wakeHitPending = false;
+              _pendingWakeCommand = "";
+              _commitWakeWordTrigger(pending);
+              return;
+            }
             if (_isListening) {
               final captured = _spokenText.trim();
               if (mounted) setState(() => _isListening = false);
               if (captured.isNotEmpty && !_isProcessingAI) {
                 _processVoiceCommand(captured);
-              } else if (_wakeWordEnabled) {
-                _scheduleWakeWordRestart(delayMs: 700);
+              } else if (_wakeWordEnabled && !_isProcessingAI && !VoiceService.isSpeaking) {
+                _scheduleWakeWordRestart(delayMs: 550);
               }
             } else if (_isWakeListening) {
               if (mounted) setState(() => _isWakeListening = false);
               if (_wakeWordEnabled && !_isProcessingAI && !VoiceService.isSpeaking) {
-                _scheduleWakeWordRestart(delayMs: 700);
+                _scheduleWakeWordRestart(delayMs: 550);
               }
             }
           }
         },
         onError: (_) {
+          _wakeDebounceTimer?.cancel();
+          _wakeHitPending = false;
+          _pendingWakeCommand = "";
           if (mounted) {
             setState(() {
               _isListening = false;
@@ -430,7 +447,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             });
           }
           if (_wakeWordEnabled && !_isProcessingAI && !VoiceService.isSpeaking) {
-            _scheduleWakeWordRestart(delayMs: 1600);
+            _scheduleWakeWordRestart(delayMs: 1200);
           }
         },
       );
@@ -452,11 +469,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
     } catch (_) {}
   }
 
-  void _scheduleWakeWordRestart({int delayMs = 800}) {
+  void _scheduleWakeWordRestart({int delayMs = 600}) {
     _wakeRestartTimer?.cancel();
     if (!_wakeWordEnabled || !_supportsSpeechPlatform || !_speechInitialized) return;
     _wakeRestartTimer = Timer(Duration(milliseconds: delayMs), () {
-      if (!mounted || !_wakeWordEnabled || _isListening || _isProcessingAI || VoiceService.isSpeaking) {
+      if (!mounted ||
+          !_wakeWordEnabled ||
+          _isListening ||
+          _isProcessingAI ||
+          VoiceService.isSpeaking) {
         return;
       }
       _startWakeWordListening();
@@ -472,98 +493,151 @@ class _DashboardScreenState extends State<DashboardScreen> {
         VoiceService.isSpeaking) {
       return;
     }
+    final myGen = ++_speechSessionGen;
+    _wakeHitPending = false;
+    _pendingWakeCommand = "";
+    _wakeDebounceTimer?.cancel();
+
     try {
       if (mounted) setState(() => _isWakeListening = true);
       await _speech.listen(
         onResult: (val) {
-          if (!_isWakeListening || !mounted) return;
+          if (myGen != _speechSessionGen || !_isWakeListening || !mounted) return;
           final hit = VoiceService.matchWakeWord(val.recognizedWords, _assistantName);
-          if (hit.triggered) {
-            _onWakeWordTriggered(hit.remainingCommand);
+          if (!hit.triggered) return;
+
+          if (!_wakeHitPending) {
+            _wakeHitPending = true;
+            HapticFeedback.mediumImpact();
+          }
+          _pendingWakeCommand = hit.remainingCommand;
+
+          if (mounted) {
+            setState(() {
+              _showAiPanel = true;
+              _spokenText = hit.remainingCommand.isNotEmpty
+                  ? hit.remainingCommand
+                  : "Hey $_assistantName...";
+            });
+          }
+
+          // Chờ 850ms sau từ cuối cùng để không cắt ngang câu nói liền mạch
+          _wakeDebounceTimer?.cancel();
+          if (val.finalResult) {
+            final pending = _pendingWakeCommand;
+            _wakeHitPending = false;
+            _pendingWakeCommand = "";
+            _commitWakeWordTrigger(pending);
+          } else {
+            _wakeDebounceTimer = Timer(const Duration(milliseconds: 850), () {
+              if (myGen != _speechSessionGen || !mounted || !_wakeHitPending) return;
+              final pending = _pendingWakeCommand;
+              _wakeHitPending = false;
+              _pendingWakeCommand = "";
+              _commitWakeWordTrigger(pending);
+            });
           }
         },
         localeId: _targetLocaleId,
         onDevice: false,
-        listenMode: stt.ListenMode.confirmation,
+        listenMode: stt.ListenMode.dictation,
         pauseFor: const Duration(seconds: 4),
-        listenFor: const Duration(seconds: 25),
+        listenFor: const Duration(seconds: 30),
         partialResults: true,
         cancelOnError: true,
       );
     } catch (_) {
-      if (mounted) setState(() => _isWakeListening = false);
+      if (myGen == _speechSessionGen && mounted) {
+        setState(() => _isWakeListening = false);
+      }
     }
   }
 
-  Future<void> _onWakeWordTriggered(String inlineCommand) async {
+  Future<void> _commitWakeWordTrigger(String inlineCommand) async {
     _wakeRestartTimer?.cancel();
+    _wakeDebounceTimer?.cancel();
+    _speechSessionGen++;
+
     if (mounted) {
       setState(() {
         _isWakeListening = false;
         _showAiPanel = true;
-        _spokenText = inlineCommand;
-        _aiReply = inlineCommand.isEmpty ? "Dạ, $_assistantName nghe đây!" : "";
       });
     }
     try {
       await _speech.stop();
     } catch (_) {}
+    await Future.delayed(const Duration(milliseconds: 160));
+    if (!mounted) return;
 
-    if (inlineCommand.trim().isNotEmpty) {
-      await _processVoiceCommand(inlineCommand.trim());
+    final trimmed = inlineCommand.trim();
+    if (trimmed.isNotEmpty) {
+      await _processVoiceCommand(trimmed);
     } else {
-      await VoiceService.speak("Dạ, $_assistantName nghe đây!");
+      // Mở mic nghe ngay lập tức (không chờ TTS mạng làm trễ lời người dùng)
       if (mounted) {
-        await Future.delayed(const Duration(milliseconds: 220));
-        await _startActiveListening();
+        setState(() {
+          _spokenText = "";
+          _aiReply = "$_assistantName nghe đây, bạn nói đi...";
+        });
       }
+      await _startActiveListening();
     }
   }
 
-  Future<void> _startActiveListening() async {
+  Future<void> _startActiveListening({bool isFollowUp = false}) async {
     _wakeRestartTimer?.cancel();
+    _wakeDebounceTimer?.cancel();
+    _wakeHitPending = false;
+    _pendingWakeCommand = "";
     await VoiceService.stop();
-    if (_isWakeListening) {
+
+    final myGen = ++_speechSessionGen;
+    if (_isWakeListening || _isListening) {
       try {
         await _speech.stop();
       } catch (_) {}
-      if (mounted) setState(() => _isWakeListening = false);
+      await Future.delayed(const Duration(milliseconds: 160));
     }
 
     if (!_speechInitialized) await _initSpeech();
-    if (!_speechInitialized) {
+    if (!_speechInitialized || !mounted || myGen != _speechSessionGen) {
       if (mounted) setState(() => _showAiPanel = true);
       return;
     }
 
-    if (mounted) {
-      setState(() {
-        _showAiPanel = true;
-        _isListening = true;
-        _spokenText = "";
-      });
-    }
+    setState(() {
+      _showAiPanel = true;
+      _isWakeListening = false;
+      _isListening = true;
+      _spokenText = "";
+    });
+
     try {
       await _speech.listen(
         onResult: (val) {
-          if (mounted) setState(() => _spokenText = val.recognizedWords);
+          if (myGen != _speechSessionGen || !mounted) return;
+          setState(() => _spokenText = val.recognizedWords);
         },
         localeId: _targetLocaleId,
         onDevice: false,
         listenMode: stt.ListenMode.dictation,
-        pauseFor: const Duration(seconds: 3),
+        pauseFor: Duration(seconds: isFollowUp ? 3 : 4),
         listenFor: const Duration(seconds: 25),
         partialResults: true,
         cancelOnError: true,
       );
     } catch (_) {
-      if (mounted) setState(() => _isListening = false);
+      if (myGen == _speechSessionGen && mounted) {
+        setState(() => _isListening = false);
+      }
     }
   }
 
   Future<void> _toggleActiveListening() async {
     if (_isListening) {
       final captured = _spokenText.trim();
+      _speechSessionGen++;
       if (mounted) setState(() => _isListening = false);
       try {
         await _speech.stop();
@@ -581,6 +655,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (cleaned.isEmpty) return;
 
     _wakeRestartTimer?.cancel();
+    _wakeDebounceTimer?.cancel();
+    _wakeHitPending = false;
+    _pendingWakeCommand = "";
+    _speechSessionGen++;
+
     if (_isWakeListening || _isListening) {
       try {
         await _speech.stop();
@@ -596,10 +675,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _spokenText = cleaned;
     });
 
+    final selectedVoice = await VoiceService.getSelectedVoice();
     final result = await ApiService.sendVoiceCommand(
       cleaned,
       assistantName: _assistantName,
       sessionId: _userEmail.isNotEmpty ? _userEmail : 'default',
+      voice: selectedVoice,
     );
     if (!mounted) return;
 
@@ -609,7 +690,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         _aiReply = replyText;
         _isProcessingAI = false;
       });
-      await VoiceService.speak(replyText);
+      await VoiceService.speak(replyText, overrideVoice: selectedVoice);
     } else {
       setState(() {
         _aiReply = "Xin lỗi, $_assistantName tạm thời chưa kết nối được máy chủ.";
@@ -617,8 +698,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
       });
     }
 
-    if (mounted && _wakeWordEnabled) {
-      _scheduleWakeWordRestart(delayMs: 650);
+    if (!mounted) return;
+    // Nếu người dùng vẫn mở khung trò chuyện -> tự nghe tiếp lượt kế tiếp để đối đáp liên tục
+    if (_showAiPanel && _supportsSpeechPlatform && _speechInitialized) {
+      await Future.delayed(const Duration(milliseconds: 380));
+      if (mounted && _showAiPanel && !_isProcessingAI && !VoiceService.isSpeaking) {
+        await _startActiveListening(isFollowUp: true);
+      }
+    } else if (_wakeWordEnabled) {
+      _scheduleWakeWordRestart(delayMs: 550);
     }
   }
 
@@ -710,13 +798,36 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
                 const SizedBox(width: 6),
                 GestureDetector(
+                  onTap: () async {
+                    await ApiService.resetAiChat(
+                      sessionId: _userEmail.isNotEmpty ? _userEmail : 'default',
+                    );
+                    if (!mounted) return;
+                    setState(() {
+                      _spokenText = "";
+                      _aiReply = "Đã làm mới cuộc trò chuyện rồi nha!";
+                    });
+                  },
+                  child: const Padding(
+                    padding: EdgeInsets.all(4),
+                    child: Icon(Icons.refresh_rounded, color: Colors.white60, size: 19),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                GestureDetector(
                   onTap: () {
                     VoiceService.stop();
+                    _speechSessionGen++;
+                    try {
+                      _speech.stop();
+                    } catch (_) {}
                     setState(() {
                       _showAiPanel = false;
+                      _isListening = false;
                       _aiReply = "";
                       _spokenText = "";
                     });
+                    if (_wakeWordEnabled) _scheduleWakeWordRestart(delayMs: 500);
                   },
                   child: const Icon(Icons.close_rounded, color: Colors.white60, size: 20),
                 ),
@@ -2015,7 +2126,7 @@ class _SettingsTabState extends State<_SettingsTab> {
   bool _notifEnabled = true;
   bool _faceIdEnabled = true;
   int _savedAccountCount = 0;
-  String _selectedVoiceId = 'google_vi';
+  String _selectedVoiceId = 'edge_female';
 
   @override
   void initState() {

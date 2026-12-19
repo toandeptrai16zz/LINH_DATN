@@ -16,9 +16,9 @@ class VoiceOption {
   });
 }
 
-/// Quản lý tên Trợ lý AI, nhận diện câu gọi rảnh tay ("Hey <Tên>") và phát giọng đọc tự nhiên
+/// Quản lý tên Trợ lý AI, nhận diện câu gọi rảnh tay ("Hey <Tên>") và phát giọng Neural tự nhiên
 class VoiceService {
-  static const String _keyVoiceId = 'ai_voice_id_v1';
+  static const String _keyVoiceId = 'ai_voice_id_v2';
   static const String _keyAssistantName = 'ai_assistant_name_v1';
   static const String _keyWakeWordEnabled = 'ai_wake_word_enabled_v1';
 
@@ -26,35 +26,64 @@ class VoiceService {
 
   static const List<VoiceOption> options = [
     VoiceOption(
-      id: 'google_vi',
-      label: 'Tiếng Việt Tự Nhiên',
-      subtitle: 'Giọng nữ mượt mà, rõ ràng, ổn định',
-    ),
-    VoiceOption(
-      id: 'piper_vi',
-      label: 'Piper Neural (Offline)',
-      subtitle: 'Model Neural chạy 100% nội bộ trên server',
-    ),
-    VoiceOption(
       id: 'edge_female',
-      label: 'Hoài My Neural (Nữ)',
-      subtitle: 'Giọng Neural AI nữ miền Bắc',
+      label: 'Hoài My Neural (Khuyên dùng)',
+      subtitle: 'Giọng nữ Neural truyền cảm, tự nhiên như người thật',
     ),
     VoiceOption(
       id: 'edge_male',
       label: 'Nam Minh Neural (Nam)',
-      subtitle: 'Giọng Neural AI nam trầm ấm',
+      subtitle: 'Giọng nam Neural trầm ấm, rõ ràng',
+    ),
+    VoiceOption(
+      id: 'piper_vi',
+      label: 'Piper Neural (Offline)',
+      subtitle: 'Model Neural VITS chạy 100% nội bộ trên server',
+    ),
+    VoiceOption(
+      id: 'google_vi',
+      label: 'Google Tiếng Việt',
+      subtitle: 'Giọng nữ dự phòng ổn định',
     ),
   ];
 
   static final AudioPlayer _player = AudioPlayer();
   static final FlutterTts _fallbackTts = FlutterTts();
+  static bool _audioConfigured = false;
   static bool _ttsReady = false;
   static bool isSpeaking = false;
 
+  /// Cấu hình AVAudioSession trên iOS dùng `playAndRecord + defaultToSpeaker`
+  /// để AudioPlayer KHÔNG bao giờ xung đột với SpeechToText và luôn phát loa ngoài rõ ràng.
+  static Future<void> _ensureAudioContext() async {
+    if (_audioConfigured) return;
+    try {
+      await AudioPlayer.global.setAudioContext(
+        AudioContext(
+          iOS: AudioContextIOS(
+            category: AVAudioSessionCategory.playAndRecord,
+            options: const {
+              AVAudioSessionOptions.defaultToSpeaker,
+              AVAudioSessionOptions.allowBluetooth,
+              AVAudioSessionOptions.mixWithOthers,
+            },
+          ),
+          android: const AudioContextAndroid(
+            isSpeakerphoneOn: true,
+            stayAwake: false,
+            contentType: AndroidContentType.speech,
+            usageType: AndroidUsageType.assistant,
+            audioFocus: AndroidAudioFocus.gainTransientMayDuck,
+          ),
+        ),
+      );
+      _audioConfigured = true;
+    } catch (_) {}
+  }
+
   static Future<String> getSelectedVoice() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_keyVoiceId) ?? 'google_vi';
+    return prefs.getString(_keyVoiceId) ?? 'edge_female';
   }
 
   static Future<void> setSelectedVoice(String voiceId) async {
@@ -92,7 +121,7 @@ class VoiceService {
     );
   }
 
-  /// Chuẩn hóa tiếng Việt không dấu để bắt câu gọi "Hey <Tên>" thật nhạy
+  /// Chuẩn hóa tiếng Việt không dấu để bắt câu gọi "Hey <Tên>" siêu nhạy
   static String normalizeVietnamese(String input) {
     var s = input.toLowerCase();
     const map = {
@@ -115,7 +144,7 @@ class VoiceService {
     return s.replaceAll(RegExp(r'\s+'), ' ').trim();
   }
 
-  /// Kiểm tra xem câu nói có chứa từ đánh thức ("Hey <Tên>", "Ê <Tên>", "<Tên> ơi"...) không
+  /// Nhận diện linh hoạt câu gọi đánh thức ("Hey Nova", "Hây nô va", "Nova ơi", "Nô va bật đèn"...)
   static ({bool triggered, String remainingCommand}) matchWakeWord(
     String rawTranscript,
     String assistantName,
@@ -126,17 +155,31 @@ class VoiceService {
       return (triggered: false, remainingCommand: '');
     }
 
-    // Các cách phát âm tiếng Việt mà Speech-To-Text hay nhận nhầm cho tên phổ biến
     final variants = <String>{normName};
-    if (normName == 'nova') variants.addAll(['no va', 'no ba', 'nava']);
-    if (normName == 'luna') variants.addAll(['lu na', 'lu nha']);
+    if (normName == 'nova') {
+      variants.addAll(['no va', 'no ba', 'nava', 'noha', 'no pha', 'lo va']);
+    }
+    if (normName == 'luna') variants.addAll(['lu na', 'lu nha', 'nu na']);
     if (normName == 'mimi') variants.addAll(['mi mi', 'my my']);
     if (normName == 'jarvis') variants.addAll(['gia vit', 'ja vis', 'da vit', 'tra vit']);
 
-    final prefixes = ['hey', 'hay', 'hi', 'he', 'ok', 'oke', 'oi', 'e', 'chao'];
+    final prefixes = [
+      'hey',
+      'hay',
+      'hi',
+      'he',
+      'ok',
+      'oke',
+      'okay',
+      'oi',
+      'e',
+      'alo',
+      'a lo',
+      'chao',
+    ];
 
     for (final v in variants) {
-      // 1. Dạng "<prefix> <tên> [lệnh]"
+      // 1. "<prefix> <tên> [lệnh]"
       for (final p in prefixes) {
         final pattern = RegExp('\\b${RegExp.escape(p)}\\s+${RegExp.escape(v)}\\b');
         final m = pattern.firstMatch(normText);
@@ -145,12 +188,21 @@ class VoiceService {
           return (triggered: true, remainingCommand: rest);
         }
       }
-      // 2. Dạng "<tên> ơi [lệnh]"
-      final suffixPattern = RegExp('\\b${RegExp.escape(v)}\\s+oi\\b');
+      // 2. "<tên> ơi [lệnh]"
+      final suffixPattern = RegExp('\\b${RegExp.escape(v)}\\s+(oi|a|ne|nha)\\b');
       final sm = suffixPattern.firstMatch(normText);
       if (sm != null) {
         final rest = _extractOriginalAfter(rawTranscript, sm.end, normText);
         return (triggered: true, remainingCommand: rest);
+      }
+      // 3. Mở đầu câu trực tiếp bằng tên riêng (>= 4 ký tự như "Nova ..." để tránh nhận nhầm)
+      if (v.length >= 4) {
+        final startPattern = RegExp('^${RegExp.escape(v)}(?:\\s+|\$)');
+        final fm = startPattern.firstMatch(normText);
+        if (fm != null) {
+          final rest = _extractOriginalAfter(rawTranscript, fm.end, normText);
+          return (triggered: true, remainingCommand: rest);
+        }
       }
     }
 
@@ -160,7 +212,6 @@ class VoiceService {
   static String _extractOriginalAfter(String raw, int normEndIdx, String normText) {
     final tailNorm = normText.substring(normEndIdx).trim();
     if (tailNorm.isEmpty) return '';
-    // Giữ bản có dấu tương ứng theo số từ ở cuối câu gốc
     final tailWordCount = tailNorm.split(' ').length;
     final rawWords = raw.trim().split(RegExp(r'\s+'));
     if (rawWords.length >= tailWordCount) {
@@ -173,8 +224,8 @@ class VoiceService {
     if (_ttsReady) return;
     try {
       await _fallbackTts.setLanguage('vi-VN');
-      await _fallbackTts.setSpeechRate(0.52);
-      await _fallbackTts.setPitch(1.02);
+      await _fallbackTts.setSpeechRate(0.54);
+      await _fallbackTts.setPitch(1.03);
       await _fallbackTts.awaitSpeakCompletion(true);
       _ttsReady = true;
     } catch (_) {}
@@ -195,6 +246,7 @@ class VoiceService {
     if (trimmed.isEmpty) return;
 
     await stop();
+    await _ensureAudioContext();
     isSpeaking = true;
     final voice = overrideVoice ?? await getSelectedVoice();
 
@@ -203,7 +255,7 @@ class VoiceService {
       if (audio != null && audio.bytes.isNotEmpty) {
         try {
           final doneFuture = _player.onPlayerComplete.first.timeout(
-            const Duration(seconds: 18),
+            const Duration(seconds: 22),
             onTimeout: () {},
           );
           await _player.play(BytesSource(audio.bytes, mimeType: audio.mimeType));

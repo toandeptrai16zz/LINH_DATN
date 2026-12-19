@@ -18,6 +18,7 @@ from typing import Any
 
 import httpx
 from app.core.config import settings
+from app.core.database import db
 from app.services.context_service import get_vietnam_time_context, get_outdoor_weather
 
 
@@ -202,19 +203,53 @@ class SmartHomeIntentModel:
 
 
 class LocalSmartHomeAI:
+    MAX_HISTORY_MESSAGES = 24  # Nhớ tới 12 lượt hội thoại hai chiều, lưu bền vững trong MongoDB
+
     def __init__(self):
         self.intent_model = SmartHomeIntentModel(TRAINING_SAMPLES)
         self._histories: dict[str, list[dict[str, str]]] = defaultdict(list)
 
-    def _get_history(self, session_id: str) -> list[dict[str, str]]:
-        return self._histories[session_id][-6:]
+    async def _load_history(self, session_id: str) -> list[dict[str, str]]:
+        if session_id in self._histories and self._histories[session_id]:
+            return self._histories[session_id][-self.MAX_HISTORY_MESSAGES :]
+        if db.db is not None:
+            try:
+                doc = await db.db["ai_conversations"].find_one({"session_id": session_id})
+                if doc and isinstance(doc.get("messages"), list):
+                    msgs = [
+                        {"role": m["role"], "content": m["content"]}
+                        for m in doc["messages"][-self.MAX_HISTORY_MESSAGES :]
+                        if isinstance(m, dict) and "role" in m and "content" in m
+                    ]
+                    self._histories[session_id] = msgs
+                    return msgs
+            except Exception:
+                pass
+        return []
 
-    def _push_history(self, session_id: str, user_msg: str, reply: str) -> None:
+    async def _push_history(self, session_id: str, user_msg: str, reply: str) -> None:
         hist = self._histories[session_id]
         hist.append({"role": "user", "content": user_msg})
         hist.append({"role": "assistant", "content": reply})
-        if len(hist) > 10:
-            self._histories[session_id] = hist[-10:]
+        if len(hist) > self.MAX_HISTORY_MESSAGES:
+            self._histories[session_id] = hist[-self.MAX_HISTORY_MESSAGES :]
+        if db.db is not None:
+            try:
+                await db.db["ai_conversations"].update_one(
+                    {"session_id": session_id},
+                    {"$set": {"messages": self._histories[session_id]}},
+                    upsert=True,
+                )
+            except Exception:
+                pass
+
+    async def clear_history(self, session_id: str) -> None:
+        self._histories.pop(session_id, None)
+        if db.db is not None:
+            try:
+                await db.db["ai_conversations"].delete_one({"session_id": session_id})
+            except Exception:
+                pass
 
     def _override_intent_by_strong_signals(self, norm: str, predicted: str) -> str:
         """Đảm bảo độ chính xác gần như tuyệt đối với từ khóa hành động rõ ràng."""
@@ -403,24 +438,23 @@ class LocalSmartHomeAI:
                 weather_ctx["summary"] if weather_ctx else "Chưa cập nhật thời tiết ngoài trời"
             )
             prompt = (
-                f"Bạn tên là {assistant_name}, một trợ lý nhà thông minh người Việt cực kỳ tự nhiên, duyên dáng và thân thiện như bạn thân.\n"
-                f"Thời gian hiện tại: {time_str}.\n"
-                f"Thời tiết ngoài trời: {weather_str}\n"
-                f"Cảm biến trong nhà: {sensor_str}.\n"
-                "Danh sách thiết bị hiện có:\n"
+                f"Bạn là {assistant_name}, trợ lý nhà thông minh nói tiếng Việt tự nhiên, ấm áp và thông minh như một người bạn thân.\n"
+                f"Hiện tại: {time_str}.\n"
+                f"Ngoài trời: {weather_str}\n"
+                f"Trong nhà: {sensor_str}.\n"
+                "Thiết bị hiện có:\n"
                 + ("\n".join(dev_lines) if dev_lines else "Chưa có thiết bị nào")
-                + "\n\nCÁCH TRẢ LỜI:\n"
-                f"1. Xưng hô tự nhiên ('mình' - 'bạn', nếu người dùng gọi tên '{assistant_name}' hoặc hỏi tên thì nhớ tên mình là {assistant_name}). Trò chuyện thoải mái, hài hước, đồng cảm khi người dùng tán gẫu vu vơ, hỏi ngày giờ, hỏi thời tiết ngoài trời.\n"
-                "2. Câu `reply` phải ngắn gọn (1 đến 2 câu), đúng giọng văn nói tiếng Việt mượt mà, KHÔNG dịch thô kiểu máy, KHÔNG dùng emoji hay markdown để đọc thành tiếng thật tự nhiên.\n"
-                "3. CHỈ điền `device_id` và `action` (true/false) khi người dùng thực sự muốn bật hoặc tắt thiết bị có trong danh sách. Nếu chỉ trò chuyện, hỏi giờ, hỏi thời tiết hoặc hỏi trạng thái thì đặt `device_id`: [] và `action`: null.\n"
-                'Ví dụ 1: User: "tối quá bật đèn phòng khách giúp với" -> {"device_id": ["led_1"], "action": true, "reply": "Mình bật đèn phòng khách lên cho sáng rồi nha."}\n'
-                'Ví dụ 2: User: "mấy giờ rồi em" -> {"device_id": [], "action": null, "reply": "Bây giờ là ' + (time_ctx["time"] if time_ctx else "12:00") + ' rồi bạn ơi."}\n'
-                'Ví dụ 3: User: "buồn ngủ quá tắt hết đèn đi" -> {"device_id": ["led_1", "led_2"], "action": false, "reply": "Mình tắt hết đèn rồi đó, chúc bạn ngủ thật ngon nhé."}\n'
-                'Chỉ trả về đúng 1 JSON hợp lệ: {"device_id": [...], "action": true/false/null, "reply": "..."}'
+                + "\n\nNGUYÊN TẮC:\n"
+                f"1. Nói tiếng Việt đời thường, tự nhiên, gần gũi (xưng 'mình' gọi 'bạn'), KHÔNG bao giờ tự gọi tên '{assistant_name}' như đang gọi người dùng, KHÔNG dịch thô kiểu máy, KHÔNG dùng emoji hay ký tự đặc biệt.\n"
+                "2. Luôn nhớ mạch trò chuyện phía trước để đối đáp liền mạch, có cảm xúc khi bạn ấy tâm sự hay tán gẫu. Trả lời gọn gàng 1 đến 3 câu để đọc thành tiếng thật hay.\n"
+                "3. CHỈ điền `device_id` và `action` (true/false) khi có yêu cầu bật/tắt thiết bị trong danh sách; nếu chỉ trò chuyện, hỏi giờ, hỏi thời tiết hoặc trạng thái thì để `device_id`: [] và `action`: null.\n"
+                'Ví dụ: "tối quá bật đèn phòng khách đi" -> {"device_id":["led_1"],"action":true,"reply":"Mình bật đèn phòng khách lên cho sáng rồi nhé."}\n'
+                'Ví dụ: "hôm nay mệt quá" -> {"device_id":[],"action":null,"reply":"Thương ghê, hôm nay có chuyện gì làm bạn mệt thế, kể mình nghe đi."}'
             )
 
+            history = await self._load_history(session_id)
             messages = [{"role": "system", "content": prompt}]
-            messages.extend(self._get_history(session_id))
+            messages.extend(history)
             messages.append({"role": "user", "content": message})
 
             async with httpx.AsyncClient(timeout=20.0) as client:
@@ -440,9 +474,11 @@ class LocalSmartHomeAI:
                         },
                         "keep_alive": "60m",
                         "options": {
-                            "temperature": 0.65,
-                            "num_ctx": 2048,
-                            "num_predict": 220,
+                            "temperature": 0.55,
+                            "top_p": 0.9,
+                            "repeat_penalty": 1.12,
+                            "num_ctx": 4096,
+                            "num_predict": 200,
                         },
                         "messages": messages,
                     },
@@ -485,25 +521,48 @@ class LocalSmartHomeAI:
             if isinstance(llm_ids, str):
                 llm_ids = [llm_ids] if llm_ids != "none" else []
             llm_ids = [i for i in llm_ids if i in valid_ids]
-            ollama_res["device_id"] = llm_ids
 
-            if not llm_ids or ollama_res.get("action") is None:
-                norm_check = normalize_vi(message)
-                raw_i, _ = self.intent_model.predict(norm_check)
-                det_i = self._override_intent_by_strong_signals(norm_check, raw_i)
-                if det_i in ("turn_on", "turn_off", "scene_sleep", "scene_leave"):
-                    fallback_action = det_i == "turn_on"
-                    pref = {"light", "led"} if det_i == "scene_sleep" else None
-                    matched = (
-                        list(all_devices)
-                        if det_i == "scene_leave"
-                        else self._match_devices(norm_check, all_devices, preferred_types=pref)
-                    )
-                    if matched:
-                        ollama_res["device_id"] = [d["device_id"] for d in matched]
-                        ollama_res["action"] = fallback_action
+            norm_check = normalize_vi(message)
+            raw_i, _ = self.intent_model.predict(norm_check)
+            det_i = self._override_intent_by_strong_signals(norm_check, raw_i)
+            control_intents = {
+                "turn_on",
+                "turn_off",
+                "comfort_hot",
+                "comfort_cold",
+                "comfort_dark",
+                "scene_sleep",
+                "scene_leave",
+                "scene_home",
+            }
+            control_keywords = {
+                "bat", "mo", "tat", "ngat", "on", "off", "dong",
+                "nong", "lanh", "toi", "di ngu", "ra ngoai", "ve nha",
+            }
+            has_control_signal = (det_i in control_intents) or any(
+                re.search(rf"\b{re.escape(k)}\b", norm_check) for k in control_keywords
+            )
 
-            self._push_history(session_id, message, str(ollama_res.get("reply", "")))
+            # Chống ảo giác: nếu chỉ đang tán gẫu (vd: "trà sữa đường đen") thì KHÔNG tự ý bật/tắt thiết bị
+            if not has_control_signal:
+                ollama_res["device_id"] = []
+                ollama_res["action"] = None
+            else:
+                ollama_res["device_id"] = llm_ids
+                if not llm_ids or ollama_res.get("action") is None:
+                    if det_i in ("turn_on", "turn_off", "scene_sleep", "scene_leave"):
+                        fallback_action = det_i == "turn_on"
+                        pref = {"light", "led"} if det_i == "scene_sleep" else None
+                        matched = (
+                            list(all_devices)
+                            if det_i == "scene_leave"
+                            else self._match_devices(norm_check, all_devices, preferred_types=pref)
+                        )
+                        if matched:
+                            ollama_res["device_id"] = [d["device_id"] for d in matched]
+                            ollama_res["action"] = fallback_action
+
+            await self._push_history(session_id, message, str(ollama_res.get("reply", "")))
             return ollama_res
 
         # 2. Fallback: Local SmartHome NLU (khi chưa bật Ollama)
@@ -513,7 +572,7 @@ class LocalSmartHomeAI:
 
         if intent == "query_time":
             reply = f"Bây giờ là {time_ctx['time']} {time_ctx['period']}, hôm nay là {time_ctx['weekday']} ngày {time_ctx['date']} nha."
-            self._push_history(session_id, message, reply)
+            await self._push_history(session_id, message, reply)
             return {"device_id": [], "action": None, "reply": reply, "engine": "local_ai", "intent": intent}
 
         if intent == "query_weather":
@@ -522,7 +581,7 @@ class LocalSmartHomeAI:
                 if weather_ctx
                 else "Mình tạm chưa kết nối được trạm thời tiết ngoài trời, bạn thử lại sau chút nhé."
             )
-            self._push_history(session_id, message, reply)
+            await self._push_history(session_id, message, reply)
             return {"device_id": [], "action": None, "reply": reply, "engine": "local_ai", "intent": intent}
 
         # --- Hỏi cảm biến nhiệt độ / độ ẩm ---

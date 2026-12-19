@@ -253,11 +253,12 @@ class ApiService {
   }
 
   // --- TRỢ LÝ AI ---
-  // Gửi lệnh giọng nói dạng text lên Backend (kèm tên AI & session để giữ mạch trò chuyện)
+  // Gửi lệnh giọng nói dạng text lên Backend (kèm tên AI, session & voice để pre-warm TTS)
   static Future<Map<String, dynamic>?> sendVoiceCommand(
     String text, {
     String assistantName = 'Nova',
     String sessionId = 'default',
+    String voice = 'edge_female',
   }) async {
     try {
       final response = await http.post(
@@ -270,8 +271,9 @@ class ApiService {
           "message": text,
           "assistant_name": assistantName,
           "session_id": sessionId,
+          "voice": voice,
         }),
-      ).timeout(const Duration(seconds: 22));
+      ).timeout(const Duration(seconds: 24));
       
       if (response.statusCode == 200) {
         return jsonDecode(utf8.decode(response.bodyBytes));
@@ -282,10 +284,27 @@ class ApiService {
     return null;
   }
 
-  // Tổng hợp giọng nói tự nhiên từ Backend (Google / Piper Neural / Edge Neural)
+  // Xóa lịch sử hội thoại để bắt đầu chủ đề mới
+  static Future<bool> resetAiChat({String sessionId = 'default'}) async {
+    try {
+      final response = await http.post(
+        Uri.parse('${Constants.baseUrl}/ai/reset'),
+        headers: {
+          ..._defaultHeaders,
+          "Content-Type": "application/json; charset=UTF-8",
+        },
+        body: jsonEncode({"session_id": sessionId}),
+      ).timeout(const Duration(seconds: 8));
+      return response.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // Tổng hợp giọng nói tự nhiên từ Backend (Edge Neural / Google / Piper Neural)
   static Future<({Uint8List bytes, String mimeType})?> synthesizeSpeech(
     String text, {
-    String voice = 'google_vi',
+    String voice = 'edge_female',
   }) async {
     try {
       final response = await http.post(
@@ -295,7 +314,7 @@ class ApiService {
           "Content-Type": "application/json; charset=UTF-8",
         },
         body: jsonEncode({"text": text, "voice": voice}),
-      ).timeout(const Duration(seconds: 12));
+      ).timeout(const Duration(seconds: 16));
 
       if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
         final contentType = response.headers['content-type'] ?? 'audio/mpeg';

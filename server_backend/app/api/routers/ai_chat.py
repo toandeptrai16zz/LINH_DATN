@@ -9,7 +9,7 @@ from app.core.database import db
 from app.services.mqtt_service import mqtt
 from app.services.websocket_manager import ws_manager
 from app.services.local_ai_service import local_ai
-from app.services.tts_service import synthesize_speech
+from app.services.tts_service import synthesize_speech, prewarm_speech
 from app.api.routers.devices import FIRMWARE_DEVICE_IDS
 
 router = APIRouter()
@@ -19,11 +19,22 @@ class ChatRequest(BaseModel):
     message: str
     assistant_name: str = "Nova"
     session_id: str = "default"
+    voice: str = "edge_female"
 
 
 class TTSRequest(BaseModel):
     text: str
-    voice: str = "google_vi"
+    voice: str = "edge_female"
+
+
+class ResetChatRequest(BaseModel):
+    session_id: str = "default"
+
+
+@router.post("/ai/reset")
+async def ai_reset(req: ResetChatRequest):
+    await local_ai.clear_history(req.session_id or "default")
+    return {"message": "Đã làm mới cuộc trò chuyện"}
 
 
 @router.post("/ai/tts")
@@ -128,5 +139,8 @@ QUY TẮC:
                 await ws_manager.broadcast(
                     {"event": "device_update", "data": {"device_id": d_id, "status": bool(action)}}
                 )
+
+    # Bắt đầu tổng hợp giọng Neural ngay lập tức ở nền để app gọi /ai/tts là có ngay
+    prewarm_speech(reply, voice=req.voice)
 
     return {"reply": reply, "device_id": device_ids, "action": action}
