@@ -6,8 +6,8 @@ class Constants {
   // Key lưu trữ URL trong bộ nhớ máy
   static const String _keyBaseUrl = "backend_base_url";
 
-  // URL mặc định dùng ngrok static domain để cài IPA trên iPhone là kết nối ngay
-  static const String _defaultUrl = "https://dial-siberian-parted.ngrok-free.dev";
+  // URL cố định của Backend trên Render (Singapore) - KHÔNG cần chạy ngrok nữa
+  static const String _defaultUrl = "https://nexhome-backend-d7eh.onrender.com";
 
   static String _baseUrl = _defaultUrl;
 
@@ -27,8 +27,9 @@ class Constants {
     final isMobile = !kIsWeb && (Platform.isIOS || Platform.isAndroid);
     if (saved == null || saved.trim().isEmpty) {
       _baseUrl = _defaultUrl;
-    } else if (isMobile && (saved.contains('127.0.0.1') || saved.contains('localhost'))) {
-      // Trên điện thoại thật, 127.0.0.1 không trỏ tới máy tính chạy backend -> tự chuyển sang ngrok
+    } else if (saved.contains('ngrok-free.dev') ||
+        (isMobile && (saved.contains('127.0.0.1') || saved.contains('localhost')))) {
+      // Tự động chuyển từ link ngrok/localhost cũ sang server Cloud cố định
       _baseUrl = _defaultUrl;
       await prefs.setString(_keyBaseUrl, _defaultUrl);
     } else {
