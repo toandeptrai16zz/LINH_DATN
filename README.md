@@ -87,21 +87,21 @@ Hệ thống đã chính thức nâng cấp lên phiên bản **AI 2.0** với c
 - [x] **AI Auto Cooling:** Khi nhiệt độ ≥ 31°C, AI tự động bật quạt và thông báo (cooldown 10 phút).
 - [x] **Đồng bộ nút bấm vật lý:** Backend map `relay1 → GPIO 13 (D7)`, `relay2 → GPIO 12 (D6)` để tìm thiết bị trong DB và broadcast `device_update` qua WebSocket.
 
-###  Cấu Hình Đấu Nối Cứng ESP32-S3 N8R2 (Demo Pinout)
+###  Cấu Hình Đấu Nối Cứng Chính Thức Bo Mạch LINHV3 (ESP32-S3-DevKitC-1-N8R2)
 
-> ⚠️ **Lưu ý phần cứng ESP32-S3 N8R2 (8MB Flash / 2MB QSPI PSRAM):** Tránh sử dụng các chân Strapping (`GPIO 0, 3, 45, 46`), USB Native (`GPIO 19, 20`), Flash/PSRAM (`GPIO 26..37`) và UART0 (`GPIO 43, 44`).
-> Khi hoàn thiện mạch thật, chỉ cần sửa chân tập trung tại `firmware_esp32/include/pins_config.h` và đồng bộ `server_backend/app/core/config.py`.
+> ⚠️ **An toàn phần cứng LINHV3:** Ngắt hoàn toàn điện lưới 220 VAC khỏi domino `J1` trước khi cắm cáp USB nạp firmware. Toàn bộ pinout khớp 100% tài liệu `doc/Bao_Cao_2/Bao_Cao_Thiet_Ke_Nguyen_Ly_Mach_LINHV3.docx`.
 
-| GPIO | Chức năng (Demo) | Ghi chú |
-|------|------------------|---------|
-| `GPIO 4` | Cảm biến DHT11 (Nhiệt độ/Độ ẩm) | Cố định trong `pins_config.h` |
-| `GPIO 5` | Cảm biến PIR (Chuyển động) | Cố định, `INPUT` |
-| `GPIO 6` | Nút bấm vật lý 1 | `INPUT_PULLUP` (nối GND) |
-| `GPIO 7` | Nút bấm vật lý 2 | `INPUT_PULLUP` (nối GND) |
-| `GPIO 14` | Phát hồng ngoại IR 940nm (Điều hòa) | Tích hợp sẵn trên node chính |
-| `GPIO 15` | **Relay 1** (Đồng bộ Nút 1) | Có thể gán từ App |
-| `GPIO 16` | **Relay 2** (Đồng bộ Nút 2) | Có thể gán từ App |
-| `GPIO 17, 18, 8..13, 21` | **Chân trống mở rộng** | Gán động từ App qua Dynamic GPIO |
+| GPIO | Tín hiệu | Mức tích cực | Chức năng trên bo LINHV3 |
+|------|----------|--------------|--------------------------|
+| `GPIO 12` | `IN1` | **LOW = Bật** | **Relay 1** (`U7 PC817 → Q1 → K1 / J5`) |
+| `GPIO 8` | `IN2` | **LOW = Bật** | **Relay 2** (`U4 PC817 → Q2 → K2 / J8`) |
+| `GPIO 7` | `IN3` | **LOW = Bật** | **Relay 3** (`U5 PC817 → Q3 → K3 / J9`) |
+| `GPIO 11 / 17 / 5` | `AC_SENSE_1..3` | **LOW = Có 220V** | Phản hồi tải thực sau tiếp điểm Relay (`U6, U9, U8 817C` + lọc RC 222ms) |
+| `GPIO 15 / 6 / 4` | `IO1 / IO2 / IO3` | **LOW = Nhấn** | 3 Nút nhấn cơ tại chỗ `S2, S3, S4` (pull-up ngoài 10kΩ) |
+| `GPIO 13 / 14` | `PZEM_RX / TX` | UART1 9600-8N1 | Đo điện năng **PZEM-004T-100A-V3** qua mạch dịch mức BSS138 (`Q4/Q5`) |
+| `GPIO 9 / 10` | `ENV_SCL / SDA` | I2C 3.3V | Cổng `J6`: tự dò **AHT20 (`0x38`)** / **SHT31 (`0x44`)** / dự phòng **DHT22** (`GPIO 10`) |
+| `GPIO 18` | `PIR_IN` | **HIGH = Có người** | Cảm biến chuyển động **PIR** cổng `J7` |
+| `GPIO 16` | `SPARE_1` | 3.3V | Chân dự phòng (Dynamic GPIO mở rộng / IR Blaster tùy chọn) |
 
 > 📸 **Camera sơ cua:** Tính năng Camera MJPEG + Flash LED vẫn giữ nguyên ở node riêng `firmware_esp32_cam` (AI-Thinker ESP32-CAM) chạy song song qua MQTT.
 

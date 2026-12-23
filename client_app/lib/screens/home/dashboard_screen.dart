@@ -1743,7 +1743,7 @@ class _HomeTabState extends State<_HomeTab> {
                   ] else ...[
                     const SizedBox(height: 12),
                     Text(
-                      "Chân GPIO ESP32-S3 N8R2 (Demo Pinout)",
+                      "Chân GPIO bo mạch LINHV3 (ESP32-S3)",
                       style: TextStyle(color: Colors.white.withValues(alpha: 0.72), fontSize: 12),
                     ),
                     const SizedBox(height: 6),
@@ -2008,7 +2008,7 @@ class _HomeTabState extends State<_HomeTab> {
                   ] else ...[
                     const SizedBox(height: 12),
                     Text(
-                      "Chân GPIO ESP32-S3 N8R2 (Demo Pinout)",
+                      "Chân GPIO bo mạch LINHV3 (ESP32-S3)",
                       style: TextStyle(color: Colors.white.withValues(alpha: 0.72), fontSize: 12.5),
                     ),
                     const SizedBox(height: 6),

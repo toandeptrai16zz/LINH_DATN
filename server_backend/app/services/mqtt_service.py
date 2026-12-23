@@ -43,6 +43,7 @@ class MQTTService:
             # Subscribe các loại topic
             client.subscribe("smarthome/devices/+/status")
             client.subscribe("smarthome/sensors/+/data")
+            client.subscribe("smarthome/alerts/hardware")  # Cảnh báo phần cứng LINHV3 (AC_SENSE / quá tải)
             client.subscribe("smarthome/camera/ip")  # Hứng IP động của ESP32-CAM
         else:
             print(f"MQTT connect failed, rc={rc}")
@@ -193,6 +194,70 @@ Trả về ĐÚNG 1 JSON, KHÔNG markdown: {{"fan_action": true, "message": "Câ
             except Exception as e:
                 print(f"❌ Lỗi xử lý data cảm biến: {e}")
 
+        # === XỬ LÝ CẢM BIẾN ĐIỆN NĂNG PZEM-004T-100A-V3 (LINHV3) ===
+        elif topic == "smarthome/sensors/pzem/data":
+            import json
+            from app.core.database import db
+            try:
+                data = json.loads(payload)
+                power_doc = {
+                    "node_id": data.get("node_id", "linhv3_node1"),
+                    "voltage": float(data.get("voltage", 0.0)),
+                    "current": float(data.get("current", 0.0)),
+                    "power": float(data.get("power", 0.0)),
+                    "energy": float(data.get("energy", 0.0)),
+                    "frequency": float(data.get("frequency", 50.0)),
+                    "pf": float(data.get("pf", 0.0)),
+                    "timestamp": datetime.utcnow(),
+                }
+
+                async def save_and_broadcast_power():
+                    if db.db is not None:
+                        await db.db["power_metrics"].insert_one(power_doc)
+                    from app.services.websocket_manager import ws_manager
+                    await ws_manager.broadcast({
+                        "type": "power",
+                        "voltage": power_doc["voltage"],
+                        "current": power_doc["current"],
+                        "power": power_doc["power"],
+                        "energy": power_doc["energy"],
+                        "frequency": power_doc["frequency"],
+                        "pf": power_doc["pf"],
+                    })
+
+                if self.loop is not None and self.loop.is_running():
+                    asyncio.run_coroutine_threadsafe(save_and_broadcast_power(), self.loop)
+            except Exception as e:
+                print(f"❌ Lỗi xử lý dữ liệu PZEM-004T: {e}")
+
+        # === XỬ LÝ CẢNH BÁO PHẦN CỨNG LINHV3 (AC_SENSE MISMATCH / QUÁ TẢI) ===
+        elif topic == "smarthome/alerts/hardware":
+            import json
+            from app.core.database import db
+            try:
+                alert = json.loads(payload)
+                msg_text = alert.get("message", "Cảnh báo phần cứng bo mạch LINHV3!")
+
+                async def save_and_broadcast_hw_alert():
+                    if db.db is not None:
+                        await db.db["hardware_alerts"].insert_one({
+                            **alert,
+                            "timestamp": datetime.utcnow(),
+                        })
+                    from app.services.websocket_manager import ws_manager
+                    await ws_manager.broadcast({
+                        "type": "ai_alert",
+                        "alert_type": "hardware",
+                        "code": alert.get("code", "hardware_fault"),
+                        "channel": alert.get("channel", 0),
+                        "message": msg_text,
+                    })
+
+                if self.loop is not None and self.loop.is_running():
+                    asyncio.run_coroutine_threadsafe(save_and_broadcast_hw_alert(), self.loop)
+            except Exception as e:
+                print(f"❌ Lỗi xử lý cảnh báo phần cứng: {e}")
+
         # === XỬ LÝ TRẠNG THÁI THIẾT BỊ TỪ NÚT BẤM VẬT LÝ TRÊN ESP32 ===
         elif topic.startswith("smarthome/devices/") and topic.endswith("/status"):
             try:
@@ -214,24 +279,47 @@ Trả về ĐÚNG 1 JSON, KHÔNG markdown: {{"fan_action": true, "message": "Câ
                             if physical_state is None:
                                 continue
 
+                            # Đọc thêm phản hồi tải thực AC_SENSE & cờ lỗi nếu có (LINHV3)
+                            ch_suffix = relay_key.replace("relay", "")
+                            ac_present = device_data.get(f"ac_sense{ch_suffix}")
+                            hw_fault = device_data.get(f"fault{ch_suffix}")
+
                             for device in all_devices:
                                 if device.get("gpio_pin") == gpio_pin:
                                     logical_status = not physical_state if device.get("is_inverted") else physical_state
+                                    set_fields = {
+                                        "status": logical_status,
+                                        "updated_at": datetime.utcnow(),
+                                    }
+                                    if ac_present is not None:
+                                        set_fields["ac_present"] = bool(ac_present)
+                                    if hw_fault is not None:
+                                        set_fields["hw_fault"] = bool(hw_fault)
+
                                     await collection.update_one(
                                         {"device_id": device["device_id"]},
-                                        {"$set": {"status": logical_status, "updated_at": datetime.utcnow()}}
+                                        {"$set": set_fields}
                                     )
                                     await db.db["device_logs"].insert_one({
                                         "device_id": device["device_id"],
                                         "status": logical_status,
+                                        "ac_present": ac_present,
                                         "source": "physical_button",
                                         "timestamp": datetime.utcnow()
                                     })
+                                    ws_payload = {
+                                        "device_id": device["device_id"],
+                                        "status": logical_status,
+                                    }
+                                    if ac_present is not None:
+                                        ws_payload["ac_present"] = bool(ac_present)
+                                    if hw_fault is not None:
+                                        ws_payload["hw_fault"] = bool(hw_fault)
                                     await ws_manager.broadcast({
                                         "event": "device_update",
-                                        "data": {"device_id": device["device_id"], "status": logical_status}
+                                        "data": ws_payload
                                     })
-                                    print(f"🔘 Nút bấm vật lý: {device['device_id']} → {logical_status}")
+                                    print(f"🔘 Nút bấm / LINHV3: {device['device_id']} → {logical_status} (AC={ac_present})")
                                     break
 
                 if self.loop is not None and self.loop.is_running():

@@ -999,3 +999,20 @@ async def get_latest_sensors():
     if latest_sensor:
         return latest_sensor
     return {"device_id": "none", "temperature": 0.0, "humidity": 0.0, "timestamp": datetime.utcnow()}
+
+
+@router.get("/sensors/power/latest")
+async def get_latest_power():
+    latest = await db.db["power_metrics"].find_one({}, {"_id": 0}, sort=[("timestamp", -1)])
+    if latest:
+        return latest
+    return {
+        "node_id": "linhv3_node1",
+        "voltage": 0.0,
+        "current": 0.0,
+        "power": 0.0,
+        "energy": 0.0,
+        "frequency": 50.0,
+        "pf": 0.0,
+        "timestamp": datetime.utcnow(),
+    }

@@ -9,14 +9,14 @@ from datetime import datetime
 MONGO_URL = "mongodb://localhost:27017"
 DB_NAME = "smarthome_db"
 
-# ---- Dữ liệu mẫu ban đầu (ESP32-S3 N8R2 Demo Pinout) ----
+# ---- Dữ liệu mẫu ban đầu (Bo mạch chính thức LINHV3 - 3 kênh Relay) ----
 INITIAL_DEVICES = [
     {
         "device_id": "led_1",
         "name": "Đèn Phòng Khách",
-        "type": "led",
+        "type": "light",
         "room": "Phòng Khách",
-        "gpio_pin": 15,
+        "gpio_pin": 12,  # LINHV3 Kênh 1 (K1 / J5)
         "is_inverted": False,
         "status": False,
         "value": 0.0,
@@ -26,9 +26,21 @@ INITIAL_DEVICES = [
     {
         "device_id": "led_2",
         "name": "Đèn Phòng Ngủ",
-        "type": "led",
+        "type": "light",
         "room": "Phòng Ngủ",
-        "gpio_pin": 16,
+        "gpio_pin": 8,   # LINHV3 Kênh 2 (K2 / J8)
+        "is_inverted": False,
+        "status": False,
+        "value": 0.0,
+        "created_at": datetime.utcnow(),
+        "updated_at": datetime.utcnow(),
+    },
+    {
+        "device_id": "fan_1",
+        "name": "Quạt Phòng Khách",
+        "type": "fan",
+        "room": "Phòng Khách",
+        "gpio_pin": 7,   # LINHV3 Kênh 3 (K3 / J9)
         "is_inverted": False,
         "status": False,
         "value": 0.0,
