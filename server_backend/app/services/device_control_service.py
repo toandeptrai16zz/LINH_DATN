@@ -157,6 +157,25 @@ async def assert_device_permission(
     return role
 
 
+async def get_device_authorized_emails(
+    device: dict[str, Any],
+) -> Optional[set[str]]:
+    """Trả về tập email được phép nhận sự kiện WebSocket cho thiết bị, hoặc None nếu thiết bị legacy (chung)."""
+    owner = (device.get("owner_email") or "").strip().lower()
+    if not owner:
+        return None
+    emails = {owner}
+    shares = await db.db["device_shares"].find(
+        {"device_id": device["device_id"], "status": "accepted"},
+        {"shared_with_email": 1, "_id": 0},
+    ).to_list(100)
+    for s in shares:
+        e = (s.get("shared_with_email") or "").strip().lower()
+        if e:
+            emails.add(e)
+    return emails
+
+
 async def get_accessible_devices_for_user(user_email: Optional[str]) -> list[dict[str, Any]]:
     collection = db.db["devices"]
     all_docs = await collection.find({}, {"_id": 0}).to_list(200)
@@ -291,7 +310,11 @@ async def apply_device_control(
             "swing": update_fields["swing"],
             "ir_config": update_fields["ir_config"],
         })
-    await ws_manager.broadcast({"event": "device_update", "data": ws_data})
+    allowed_emails = await get_device_authorized_emails(device)
+    await ws_manager.broadcast_to_users(
+        {"event": "device_update", "data": ws_data},
+        allowed_emails=allowed_emails,
+    )
 
     updated_doc = await db.db["devices"].find_one({"device_id": device_id}, {"_id": 0})
     return {

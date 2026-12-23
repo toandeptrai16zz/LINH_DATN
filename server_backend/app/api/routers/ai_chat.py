@@ -58,56 +58,14 @@ async def ai_chat(
     all_devices = await get_accessible_devices_for_user(user_email)
     latest_sensor = await db.db["sensors"].find_one({}, {"_id": 0}, sort=[("timestamp", -1)])
 
-    data = None
-
-    # Ưu tiên dùng Groq nếu người dùng chủ động cấu hình GROQ_API_KEY,
-    # ngược lại chạy 100% Local AI Model tích hợp sẵn (không cần API key!)
-    if getattr(settings, "GROQ_API_KEY", ""):
-        try:
-            from groq import AsyncGroq
-
-            groq_client = AsyncGroq(api_key=settings.GROQ_API_KEY)
-            device_list = []
-            for d in all_devices:
-                has_fw = d["device_id"] in FIRMWARE_DEVICE_IDS or d.get("gpio_pin") is not None
-                room_name = d.get("room", "N/A")
-                status_text = "Ready" if has_fw else "No Pin"
-                extra = f", TEMP: {d.get('temperature')}°C" if d.get("type") == "ac" else ""
-                device_list.append(
-                    f'- NAME: {d["name"]}, ID: {d["device_id"]}, ROOM: {room_name}, TYPE: {d["type"]}, STATUS: {status_text}{extra}'
-                )
-            device_list_str = "\n".join(device_list) if device_list else "None"
-            system_prompt = f"""Bạn là 'Nhà' - Một quản gia AI Gen Z cực kỳ thông minh, thân thiện.
-Danh sách thiết bị:
-{device_list_str}
-
-QUY TẮC:
-1. Chỉ điều khiển các thiết bị CÓ MẶT trong danh sách.
-2. Trả lời bằng tiếng Việt có dấu tự nhiên.
-3. Nếu là điều hòa và người dùng chỉnh nhiệt độ (16-30), trả thêm "temperature": <số nguyên>, "ac_mode": "cool|dry|fan|heat|auto" (nếu có).
-4. PHẢN HỒI JSON DUY NHẤT: {{"device_id": ["ID"], "action": true/false, "temperature": null, "ac_mode": null, "reply": "Lời nhắn"}}"""
-            response = await groq_client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": req.message},
-                ],
-                temperature=0.3,
-            )
-            data = json.loads(
-                response.choices[0].message.content.replace("```json", "").replace("```", "").strip()
-            )
-        except Exception as e:
-            print(f"⚠️ Groq lỗi, fallback sang Local AI: {e}")
-
-    if data is None:
-        data = await local_ai.chat(
-            req.message,
-            all_devices,
-            sensor=latest_sensor,
-            assistant_name=(req.assistant_name or "Nova").strip(),
-            session_id=(req.session_id or "default").strip(),
-        )
+    # AI 3 tầng thống nhất: Fast-Path (<20ms) -> Groq Cloud 70B (hoặc Ollama local) -> Local NLU
+    data = await local_ai.chat(
+        req.message,
+        all_devices,
+        sensor=latest_sensor,
+        assistant_name=(req.assistant_name or "Nova").strip(),
+        session_id=(req.session_id or "default").strip(),
+    )
 
     device_ids = data.get("device_id")
     if isinstance(device_ids, str) and device_ids != "none":
@@ -157,4 +115,5 @@ QUY TẮC:
         "temperature": target_temp,
         "ac_mode": target_mode,
         "fan_speed": target_fan,
+        "engine": data.get("engine", "local_ai"),
     }

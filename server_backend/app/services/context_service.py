@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
+from app.core.config import settings
 
 VN_TZ = timezone(timedelta(hours=7))
 
@@ -87,6 +88,18 @@ def get_vietnam_time_context() -> dict[str, Any]:
 
 async def _ensure_location() -> dict[str, Any]:
     now_ts = time.time()
+    # Mặc định dùng tọa độ Việt Nam cấu hình trong config/env (không gọi ip-api tránh nhận nhầm IP server Singapore)
+    if not settings.AUTO_DETECT_LOCATION:
+        _LOCATION_CACHE.update(
+            {
+                "city": settings.DEFAULT_CITY,
+                "lat": float(settings.DEFAULT_LAT),
+                "lon": float(settings.DEFAULT_LON),
+                "fetched_at": now_ts,
+            }
+        )
+        return _LOCATION_CACHE
+
     if now_ts - _LOCATION_CACHE["fetched_at"] < 6 * 3600 and _LOCATION_CACHE["fetched_at"] > 0:
         return _LOCATION_CACHE
     try:
@@ -97,7 +110,7 @@ async def _ensure_location() -> dict[str, Any]:
                 if info.get("status") == "success" and info.get("lat") and info.get("lon"):
                     _LOCATION_CACHE.update(
                         {
-                            "city": info.get("city") or "Hà Nội",
+                            "city": info.get("city") or settings.DEFAULT_CITY,
                             "lat": float(info["lat"]),
                             "lon": float(info["lon"]),
                             "fetched_at": now_ts,

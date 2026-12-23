@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, BackgroundTasks, Query
+from fastapi import APIRouter, HTTPException, BackgroundTasks, Query, Depends
 from fastapi.responses import RedirectResponse, HTMLResponse
 from app.models.user import (
     UserCreate,
@@ -13,6 +13,7 @@ from app.core.security import (
     get_password_hash,
     verify_password,
     create_access_token,
+    require_user_email,
     SECRET_KEY,
     ALGORITHM,
 )
@@ -346,17 +347,27 @@ async def google_status(session_id: str):
 
 
 @router.post("/set-password")
-async def set_password(payload: SetPasswordRequest):
+async def set_password(
+    payload: SetPasswordRequest,
+    current_user_email: str = Depends(require_user_email),
+):
+    target_email = payload.email.strip().lower()
+    if current_user_email != target_email:
+        raise HTTPException(
+            status_code=403,
+            detail="Bạn chỉ được phép đặt hoặc đổi mật khẩu cho chính tài khoản đang đăng nhập.",
+        )
+
     if len(payload.new_password.strip()) < 6:
         raise HTTPException(status_code=400, detail="Mật khẩu phải có ít nhất 6 ký tự.")
 
-    user = await db.db["users"].find_one({"email": payload.email})
+    user = await db.db["users"].find_one({"email": target_email})
     if not user:
         raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản.")
 
     hashed_password = get_password_hash(payload.new_password.strip())
     await db.db["users"].update_one(
-        {"email": payload.email},
+        {"email": target_email},
         {"$set": {"hashed_password": hashed_password}},
     )
     return {

@@ -1,0 +1,37 @@
+# ============================================================================
+#  Render Blueprint - NexHome SmartHome Backend (FastAPI + WebSocket + MQTT + AI)
+#  Chỉ cần push repo lên GitHub -> trên Render chọn "New + -> Blueprint"
+#  Region: Singapore (ping từ Việt Nam ~35ms)
+# ============================================================================
+services:
+  - type: web
+    name: nexhome-backend
+    runtime: docker
+    rootDir: server_backend
+    dockerfilePath: ./Dockerfile
+    region: singapore
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: MONGODB_URL
+        sync: false # Dán connection string MongoDB Atlas (Singapore Free M0)
+      - key: MONGODB_DB_NAME
+        value: smarthome_db
+      - key: GROQ_API_KEY
+        sync: false # Lấy miễn phí tại https://console.groq.com/keys
+      - key: GROQ_MODEL
+        value: qwen/qwen3.8-27b
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: MQTT_BROKER_URL
+        value: broker.hivemq.com
+      - key: MQTT_BROKER_PORT
+        value: "1883"
+      - key: DEFAULT_CITY
+        value: Hà Nội
+      - key: DEFAULT_LAT
+        value: "21.0285"
+      - key: DEFAULT_LON
+        value: "105.8542"
+      - key: AUTO_DETECT_LOCATION
+        value: "false"

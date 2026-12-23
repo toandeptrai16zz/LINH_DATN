@@ -243,6 +243,16 @@ class LocalSmartHomeAI:
     def __init__(self):
         self.intent_model = SmartHomeIntentModel(TRAINING_SAMPLES)
         self._histories: dict[str, list[dict[str, str]]] = defaultdict(list)
+        self._groq_client = None
+
+    def _get_groq_client(self):
+        api_key = (getattr(settings, "GROQ_API_KEY", "") or "").strip()
+        if not api_key:
+            return None
+        if self._groq_client is None:
+            from groq import AsyncGroq
+            self._groq_client = AsyncGroq(api_key=api_key, timeout=10.0)
+        return self._groq_client
 
     async def _load_history(self, session_id: str) -> list[dict[str, str]]:
         if session_id in self._histories and self._histories[session_id]:
@@ -445,6 +455,98 @@ class LocalSmartHomeAI:
         selected = [d for s, d in scored if s >= max(top_score - 0.8, 1.5)]
         return selected
 
+    async def _try_groq(
+        self,
+        message: str,
+        all_devices: list[dict[str, Any]],
+        sensor: dict[str, Any] | None,
+        *,
+        assistant_name: str = "Nova",
+        session_id: str = "default",
+        time_ctx: dict[str, Any] | None = None,
+        weather_ctx: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        groq_client = self._get_groq_client()
+        if groq_client is None:
+            return None
+        try:
+            dev_lines = []
+            for d in all_devices:
+                extra = ""
+                if str(d.get("type", "")).lower() == "ac":
+                    extra = f", Nhiệt độ cài: {d.get('temperature', 25)}°C, Chế độ: {d.get('ac_mode', 'cool')}"
+                dev_lines.append(
+                    f"- Tên: {d.get('name')}, ID: {d.get('device_id')}, Phòng: {d.get('room', '')}, "
+                    f"Loại: {d.get('type', '')}, Trạng thái: {'Đang bật' if d.get('status') else 'Đang tắt'}{extra}"
+                )
+            sensor_str = (
+                f"Nhiệt độ trong nhà {sensor.get('temperature', '--')} độ C, độ ẩm {sensor.get('humidity', '--')} phần trăm"
+                if sensor
+                else "Chưa có dữ liệu cảm biến trong nhà"
+            )
+            time_str = time_ctx["summary"] if time_ctx else ""
+            weather_str = (
+                weather_ctx["summary"] if weather_ctx else "Chưa cập nhật thời tiết ngoài trời"
+            )
+            prompt = (
+                f"Bạn là {assistant_name}, trợ lý nhà thông minh nói tiếng Việt tự nhiên, nhanh nhạy, thân thiện như bạn thân.\n"
+                f"Hiện tại (giờ Việt Nam): {time_str}.\n"
+                f"Ngoài trời: {weather_str}\n"
+                f"Trong nhà: {sensor_str}.\n"
+                "Danh sách thiết bị THỰC TẾ trong nhà:\n"
+                + ("\n".join(dev_lines) if dev_lines else "(Chưa có thiết bị nào)")
+                + "\n\nQUY TẮC BẮT BUỘC:\n"
+                "1. KỶ LUẬT THÉP: Chỉ điền ID thiết bị CÓ THẬT trong danh sách trên. Nếu người dùng đòi bật thiết bị không có trong danh sách thì để device_id: [], action: null và trả lời khéo léo.\n"
+                "2. Đầu vào từ nhận diện giọng nói nên có thể sai dấu/nhầm âm, hãy tự hiểu theo ngữ cảnh, không bắt lỗi chính tả.\n"
+                f"3. Trả lời tiếng Việt ngắn gọn (1-2 câu), tự nhiên, xưng 'mình'-'bạn', KHÔNG tự gọi tên '{assistant_name}', KHÔNG dùng emoji.\n"
+                "4. Nếu người dùng tán gẫu/hỏi giờ/hỏi thời tiết/hỏi nhiệt độ thì để device_id: [], action: null.\n"
+                "5. Nếu chỉnh điều hòa (AC), có thể điền thêm temperature (số nguyên 16-30), ac_mode ('cool'|'dry'|'fan'|'heat'|'auto'), fan_speed ('auto'|'low'|'medium'|'high').\n"
+                '6. TRẢ VỀ DUY NHẤT 1 JSON HỢP LỆ (không markdown): {"device_id": [], "action": null, "temperature": null, "ac_mode": null, "fan_speed": null, "reply": "..."}'
+            )
+
+            history = await self._load_history(session_id)
+            messages = [{"role": "system", "content": prompt}]
+            for h in history:
+                if h.get("role") == "assistant":
+                    # Giữ định dạng JSON nhất quán trong lịch sử để Qwen/Groq không bao giờ bị lỗi json_validate_failed
+                    messages.append({
+                        "role": "assistant",
+                        "content": json.dumps(
+                            {"device_id": [], "action": None, "reply": h.get("content", "")},
+                            ensure_ascii=False,
+                        ),
+                    })
+                else:
+                    messages.append({"role": "user", "content": h.get("content", "")})
+            messages.append({"role": "user", "content": message})
+
+            model_name = (getattr(settings, "GROQ_MODEL", "") or "qwen/qwen3.8-27b").strip()
+            response = await groq_client.chat.completions.create(
+                model=model_name,
+                messages=messages,
+                temperature=0.3,
+                max_tokens=260,
+                response_format={"type": "json_object"},
+            )
+            content = (response.choices[0].message.content or "").replace("```json", "").replace("```", "").strip()
+            parsed = json.loads(content)
+            if isinstance(parsed, dict) and "reply" in parsed:
+                # Chuẩn hóa action nếu model trả về chuỗi "on"/"off" thay vì boolean
+                raw_action = parsed.get("action")
+                if isinstance(raw_action, str):
+                    low = raw_action.strip().lower()
+                    if low in ("on", "true", "1", "bat"):
+                        parsed["action"] = True
+                    elif low in ("off", "false", "0", "tat"):
+                        parsed["action"] = False
+                    else:
+                        parsed["action"] = None
+                parsed["engine"] = f"groq:{model_name}"
+                return parsed
+        except Exception as e:
+            print(f"⚠️ Groq lỗi, chuyển sang tầng AI kế tiếp: {e}")
+        return None
+
     async def _try_ollama(
         self,
         message: str,
@@ -536,20 +638,20 @@ class LocalSmartHomeAI:
         # Bước 0: Tự hiệu đính lỗi nhận diện giọng nói tiếng Việt (đen <-> đèn, bắt <-> bật...)
         corrected_msg = fix_vietnamese_asr(message)
         time_ctx = get_vietnam_time_context()
-        weather_ctx = await get_outdoor_weather()
 
         norm = normalize_vi(corrected_msg)
         raw_intent, conf = self.intent_model.predict(norm)
         intent = self._override_intent_by_strong_signals(norm, raw_intent)
         word_count = len(norm.split())
 
-        # Fast-Path 0: Điều khiển nhiệt độ / chế độ điều hòa (AC + IR)
+        # Tầng 1 — Fast-Path (< 20ms, KHÔNG chờ gọi API ngoài):
+        # 1a. Điều khiển nhiệt độ / chế độ điều hòa (AC + IR)
         ac_control = self._parse_ac_command(norm, all_devices)
         if ac_control is not None:
             await self._push_history(session_id, corrected_msg, ac_control["reply"])
             return ac_control
 
-        # Fast-Path siêu tốc (<20ms) cho lệnh bật/tắt trực tiếp ngắn gọn & hỏi giờ/thời tiết rõ ràng
+        # 1b. Lệnh bật/tắt trực tiếp ngắn gọn
         if word_count <= 8 and intent in ("turn_on", "turn_off"):
             matched = self._match_devices(norm, all_devices)
             if matched:
@@ -578,13 +680,17 @@ class LocalSmartHomeAI:
                     "intent": intent,
                 }
 
+        # 1c. Hỏi giờ trực tiếp
         if word_count <= 9 and intent == "query_time":
             reply = f"Bây giờ là {time_ctx['time']} {time_ctx['period']}, hôm nay là {time_ctx['weekday']} ngày {time_ctx['date']} nha."
             await self._push_history(session_id, corrected_msg, reply)
             return {"device_id": [], "action": None, "reply": reply, "engine": "fast_nlu", "intent": intent}
 
-        # 1. Local LLM (Ollama Qwen2.5-3B trên GPU) cho hội thoại tự nhiên, câu phức tạp & ngữ cảnh dài
-        ollama_res = await self._try_ollama(
+        # Chỉ tải thời tiết ngoài trời (đã cache 15 phút) khi cần cho tầng LLM hoặc hỏi thời tiết
+        weather_ctx = await get_outdoor_weather()
+
+        # Tầng 2 — LLM thông minh: ưu tiên Groq Cloud (~0.4s, 70B miễn phí) -> fallback Ollama local nếu bật
+        llm_res = await self._try_groq(
             corrected_msg,
             all_devices,
             sensor,
@@ -593,9 +699,20 @@ class LocalSmartHomeAI:
             time_ctx=time_ctx,
             weather_ctx=weather_ctx,
         )
-        if ollama_res and "reply" in ollama_res:
+        if llm_res is None:
+            llm_res = await self._try_ollama(
+                corrected_msg,
+                all_devices,
+                sensor,
+                assistant_name=assistant_name,
+                session_id=session_id,
+                time_ctx=time_ctx,
+                weather_ctx=weather_ctx,
+            )
+
+        if llm_res and "reply" in llm_res:
             valid_ids = {d.get("device_id") for d in all_devices}
-            llm_ids = ollama_res.get("device_id") or []
+            llm_ids = llm_res.get("device_id") or []
             if isinstance(llm_ids, str):
                 llm_ids = [llm_ids] if llm_ids != "none" else []
             llm_ids = [i for i in llm_ids if i in valid_ids]
@@ -606,6 +723,7 @@ class LocalSmartHomeAI:
                 "bat", "mo", "tat", "ngat", "dong", "sang len",
                 "nong", "oi buc", "nuc", "lanh", "ret", "toi qua", "toi om", "toi thui",
                 "di ngu", "ngu ngon", "ra ngoai", "ra khoi nha", "ve nha",
+                "dieu hoa", "may lanh", "chinh", "giam", "tang",
                 "turn on", "turn off", "switch on", "switch off", "good night",
             }
             has_control_signal = any(
@@ -614,11 +732,14 @@ class LocalSmartHomeAI:
 
             # Chống ảo giác: nếu chỉ đang tán gẫu (vd: "trà sữa đường đen") thì KHÔNG tự ý bật/tắt thiết bị
             if not has_control_signal:
-                ollama_res["device_id"] = []
-                ollama_res["action"] = None
+                llm_res["device_id"] = []
+                llm_res["action"] = None
+                llm_res["temperature"] = None
+                llm_res["ac_mode"] = None
+                llm_res["fan_speed"] = None
             else:
-                ollama_res["device_id"] = llm_ids
-                if not llm_ids or ollama_res.get("action") is None:
+                llm_res["device_id"] = llm_ids
+                if not llm_ids or llm_res.get("action") is None:
                     if det_i in ("turn_on", "turn_off", "scene_sleep", "scene_leave"):
                         fallback_action = det_i == "turn_on"
                         pref = {"light", "led"} if det_i == "scene_sleep" else None
@@ -628,11 +749,11 @@ class LocalSmartHomeAI:
                             else self._match_devices(norm_check, all_devices, preferred_types=pref)
                         )
                         if matched:
-                            ollama_res["device_id"] = [d["device_id"] for d in matched]
-                            ollama_res["action"] = fallback_action
+                            llm_res["device_id"] = [d["device_id"] for d in matched]
+                            llm_res["action"] = fallback_action
 
-            await self._push_history(session_id, corrected_msg, str(ollama_res.get("reply", "")))
-            return ollama_res
+            await self._push_history(session_id, corrected_msg, str(llm_res.get("reply", "")))
+            return llm_res
 
         # 2. Fallback: Local SmartHome NLU (khi chưa bật Ollama)
         if intent == "query_weather":
@@ -730,7 +851,9 @@ class LocalSmartHomeAI:
             action = False
             preferred_types = {"light", "led"}
             custom_prefix = "Chúc bạn ngủ thật ngon nha! "
-        elif intent == "scene_leave":
+        elif intent == "scene_leave" and any(
+            k in norm for k in ("ra ngoai", "ra khoi nha", "di lam", "di hoc", "leaving home")
+        ):
             action = False
             matched = list(all_devices)
             ids = [d["device_id"] for d in matched]

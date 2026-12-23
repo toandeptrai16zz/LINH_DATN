@@ -87,27 +87,31 @@ Hệ thống đã chính thức nâng cấp lên phiên bản **AI 2.0** với c
 - [x] **AI Auto Cooling:** Khi nhiệt độ ≥ 31°C, AI tự động bật quạt và thông báo (cooldown 10 phút).
 - [x] **Đồng bộ nút bấm vật lý:** Backend map `relay1 → GPIO 13 (D7)`, `relay2 → GPIO 12 (D6)` để tìm thiết bị trong DB và broadcast `device_update` qua WebSocket.
 
-###  Cấu Hình Đấu Nối Cứng ESP32 NodeMCU
+###  Cấu Hình Đấu Nối Cứng ESP32-S3 N8R2 (Demo Pinout)
 
-> ⚠️ **Lưu ý quan trọng:** Chân D3 (GPIO 0) và D4 (GPIO 2) là chân Bootstrap. **KHÔNG được nối Relay/LED vào D3/D4** vì sẽ gây treo hệ thống khi khởi động. Chỉ nên dùng D3/D4 cho nút bấm (INPUT_PULLUP) vì nút nhả hở mạch lúc boot.
+> ⚠️ **Lưu ý phần cứng ESP32-S3 N8R2 (8MB Flash / 2MB QSPI PSRAM):** Tránh sử dụng các chân Strapping (`GPIO 0, 3, 45, 46`), USB Native (`GPIO 19, 20`), Flash/PSRAM (`GPIO 26..37`) và UART0 (`GPIO 43, 44`).
+> Khi hoàn thiện mạch thật, chỉ cần sửa chân tập trung tại `firmware_esp32/include/pins_config.h` và đồng bộ `server_backend/app/core/config.py`.
 
-| Chân | GPIO | Chức năng | Ghi chú |
-|------|------|-----------|---------|
-| `D1` | GPIO 5 | Cảm biến DHT11 (Nhiệt độ/Độ ẩm) | Hardcoded, không dùng cho thiết bị khác |
-| `D2` | GPIO 4 | Cảm biến PIR (Chuyển động) | Hardcoded, INPUT only |
-| `D3` | GPIO 0 | Nút bấm vật lý 1 | Bootstrap pin - Chỉ dùng INPUT_PULLUP |
-| `D4` | GPIO 2 | Nút bấm vật lý 2 | Bootstrap pin - Chỉ dùng INPUT_PULLUP |
-| `D5` | GPIO 14 | ~~Relay 1~~ → **Trống (Có thể gán từ App)** | Chân sạch, an toàn |
-| `D6` | GPIO 12 | **Relay 2** | Active High qua Transistor 2N2222 |
-| `D7` | GPIO 13 | **Relay 1** | Active High qua Transistor 2N2222 |
-| `D8` | GPIO 15 | Trống (Có thể gán từ App) | Cẩn thận: Pull-down lúc boot |
+| GPIO | Chức năng (Demo) | Ghi chú |
+|------|------------------|---------|
+| `GPIO 4` | Cảm biến DHT11 (Nhiệt độ/Độ ẩm) | Cố định trong `pins_config.h` |
+| `GPIO 5` | Cảm biến PIR (Chuyển động) | Cố định, `INPUT` |
+| `GPIO 6` | Nút bấm vật lý 1 | `INPUT_PULLUP` (nối GND) |
+| `GPIO 7` | Nút bấm vật lý 2 | `INPUT_PULLUP` (nối GND) |
+| `GPIO 14` | Phát hồng ngoại IR 940nm (Điều hòa) | Tích hợp sẵn trên node chính |
+| `GPIO 15` | **Relay 1** (Đồng bộ Nút 1) | Có thể gán từ App |
+| `GPIO 16` | **Relay 2** (Đồng bộ Nút 2) | Có thể gán từ App |
+| `GPIO 17, 18, 8..13, 21` | **Chân trống mở rộng** | Gán động từ App qua Dynamic GPIO |
 
-### 🎛 Firmware ESP32 (C++ / PlatformIO)
-- [x] **WiFiManager:** Cấu hình WiFi qua giao diện captive portal.
-- [x] **MQTT Subscribe:** Nhận lệnh JSON `{ "pin": ..., "action": ... }` linh hoạt.
-- [x] **DHT11 Sensor & PIR:** Đọc cảnh báo phát hiện chuyển động theo thời gian thực và push sensor data lên HiveMQ.
-- [x] **Camera MJPEG ESP32-CAM:** Stream video hoạt động trơn tru dựa trên thư viện flutter_mjpeg đa nền tảng kết hợp điều khiển đèn Flash.
-- [x] **Nút bấm vật lý:** 2 nút (D3, D4) điều khiển Relay 1 (D7) và Relay 2 (D6), đồng thời publish trạng thái lên MQTT để App biết.
+> 📸 **Camera sơ cua:** Tính năng Camera MJPEG + Flash LED vẫn giữ nguyên ở node riêng `firmware_esp32_cam` (AI-Thinker ESP32-CAM) chạy song song qua MQTT.
+
+### 🎛 Firmware ESP32-S3 N8R2 (C++ / PlatformIO)
+- [x] **ESP32-S3 N8R2 Config:** Cấu hình chuẩn `8MB Flash + 2MB QSPI PSRAM` (`qio_qspi`, `default_8MB.csv`).
+- [x] **WiFiManager:** Cấu hình WiFi qua Captive Portal (`NexHome-S3-Config`).
+- [x] **MQTT Subscribe:** Nhận lệnh Dynamic GPIO JSON `{ "pin": ..., "action": ... }` có kiểm tra an toàn chân + tích hợp luôn **IR Blaster** điều khiển điều hòa (`smarthome/esp/ir/control`).
+- [x] **DHT11 Sensor & PIR:** Đọc nhiệt độ/độ ẩm mỗi 10s và phát hiện chuyển động realtime lên HiveMQ.
+- [x] **Camera MJPEG ESP32-CAM (Sơ cua):** Giữ nguyên node `firmware_esp32_cam` phát MJPEG Stream port 81 + Flash LED.
+- [x] **Nút bấm vật lý (Non-blocking):** 2 nút (`GPIO 6, 7`) điều khiển Relay 1 (`GPIO 15`) và Relay 2 (`GPIO 16`), chống dội non-blocking và đồng bộ App 2 chiều.
 - [x] **ArduinoOTA:** Hỗ trợ nạp firmware không dây qua WiFi.
 
 ---
@@ -157,13 +161,15 @@ cd client_app
 flutter run
 ```
 
-### 3. Firmware ESP8266 (PlatformIO)
+### 3. Firmware ESP32-S3 N8R2 (PlatformIO)
 ```bash
 cd firmware_esp32
 pio run --target upload
+# Nếu cắm cổng USB Native thay vì cổng UART/COM:
+# pio run -e esp32-s3-n8r2-usb --target upload
 ```
 
-### 4. Firmware ESP32-CAM (PlatformIO)
+### 4. Firmware ESP32-CAM Sơ Cua (PlatformIO)
 ```bash
 cd firmware_esp32_cam
 pio run --target upload

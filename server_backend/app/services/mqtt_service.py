@@ -1,7 +1,10 @@
 import paho.mqtt.client as paho
 import asyncio
-from datetime import datetime
+import uuid
+from datetime import datetime, timedelta, timezone
 from app.core.config import settings
+
+VN_TZ = timezone(timedelta(hours=7))
 
 
 class MQTTService:
@@ -19,7 +22,8 @@ class MQTTService:
 
     def _connect_sync(self):
         try:
-            self.client = paho.Client(client_id="fastapi_backend", clean_session=True)
+            client_id = f"{settings.MQTT_CLIENT_ID_PREFIX}_{uuid.uuid4().hex[:8]}"
+            self.client = paho.Client(client_id=client_id, clean_session=True)
             self.client.on_connect = self._on_connect
             self.client.on_message = self._on_message
 
@@ -66,7 +70,7 @@ class MQTTService:
                         from app.services.websocket_manager import ws_manager
                         from app.services.local_ai_service import local_ai
                         try:
-                            now_hour = datetime.now().hour
+                            now_hour = datetime.now(VN_TZ).hour
                             ai_result = None
                             if settings.GROQ_API_KEY:
                                 try:
@@ -76,7 +80,7 @@ class MQTTService:
 Nếu là ban đêm (22h - 5h sáng), hãy bật báo động còi và báo tin khẩn cấp. Nếu là ban ngày, chỉ báo tin bình thường.
 Trả về JSON duy nhất: {{"is_threat": true/false, "action": "turn_on_lights", "message": "Thông báo Push Notification bằng giọng văn cảnh sát hoặc quản gia bảo vệ"}}'''
                                     response = await groq_client.chat.completions.create(
-                                        model="llama-3.3-70b-versatile",
+                                        model=settings.GROQ_MODEL,
                                         messages=[{"role": "user", "content": prompt}],
                                         temperature=0.2
                                     )
@@ -136,7 +140,7 @@ Bạn là trợ lý AI quản gia nhà thông minh. Thời tiết đang nóng (t
 Tạo câu thông báo ngắn gọn bằng tiếng Việt vui vẻ thân thiện (dưới 15 chữ).
 Trả về ĐÚNG 1 JSON, KHÔNG markdown: {{"fan_action": true, "message": "Câu thông báo"}}"""
                                     response = await groq_client.chat.completions.create(
-                                        model="llama-3.3-70b-versatile",
+                                        model=settings.GROQ_MODEL,
                                         messages=[{"role": "user", "content": prompt}],
                                         temperature=0.3
                                     )
@@ -202,11 +206,8 @@ Trả về ĐÚNG 1 JSON, KHÔNG markdown: {{"fan_action": true, "message": "Câ
                         collection = db.db["devices"]
                         all_devices = await collection.find({}).to_list(100)
 
-                        # Map relay → GPIO pin (theo phần cứng NodeMCU)
-                        relay_gpio_map = {
-                            "relay1": 13,  # D7
-                            "relay2": 12,  # D6
-                        }
+                        # Map relay → GPIO pin (đồng bộ theo config.py / ESP32-S3 N8R2 pins_config.h)
+                        relay_gpio_map = settings.ESP32_RELAY_PIN_MAP
 
                         for relay_key, gpio_pin in relay_gpio_map.items():
                             physical_state = device_data.get(relay_key)

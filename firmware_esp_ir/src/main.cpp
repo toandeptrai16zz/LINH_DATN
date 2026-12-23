@@ -9,9 +9,12 @@
 #ifdef ESP8266
   #include <ESP8266WiFi.h>
   #define IR_LED_PIN D2  // GPIO4 (qua transistor NPN 2N2222 / module phát IR 940nm)
+#elif defined(CONFIG_IDF_TARGET_ESP32S3)
+  #include <WiFi.h>
+  #define IR_LED_PIN 14  // GPIO14 (Demo pin trên ESP32-S3 N8R2, đồng bộ pins_config.h)
 #else
   #include <WiFi.h>
-  #define IR_LED_PIN 4   // GPIO4 trên ESP32
+  #define IR_LED_PIN 4   // GPIO4 trên ESP32 thường
 #endif
 
 // Định danh Node IR này (khớp với trường ir_node_id trong App)

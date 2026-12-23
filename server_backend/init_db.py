@@ -9,14 +9,15 @@ from datetime import datetime
 MONGO_URL = "mongodb://localhost:27017"
 DB_NAME = "smarthome_db"
 
-# ---- Dữ liệu mẫu ban đầu ----
+# ---- Dữ liệu mẫu ban đầu (ESP32-S3 N8R2 Demo Pinout) ----
 INITIAL_DEVICES = [
     {
         "device_id": "led_1",
         "name": "Đèn Phòng Khách",
         "type": "led",
         "room": "Phòng Khách",
-        "pin": "D2",
+        "gpio_pin": 15,
+        "is_inverted": False,
         "status": False,
         "value": 0.0,
         "created_at": datetime.utcnow(),
@@ -27,7 +28,8 @@ INITIAL_DEVICES = [
         "name": "Đèn Phòng Ngủ",
         "type": "led",
         "room": "Phòng Ngủ",
-        "pin": "D5",
+        "gpio_pin": 16,
+        "is_inverted": False,
         "status": False,
         "value": 0.0,
         "created_at": datetime.utcnow(),

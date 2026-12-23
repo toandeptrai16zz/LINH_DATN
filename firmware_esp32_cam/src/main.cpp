@@ -1,8 +1,9 @@
 /*
  * ============================================
- *  NexHome - ESP32-CAM Firmware v2.0
- *  - Auto-publish IP qua MQTT
- *  - Điều khiển Flash LED từ xa
+ *  NexHome - ESP32-CAM Firmware v2.0 (Backup Camera Node)
+ *  - Giữ nguyên làm node Camera sơ cua chạy song song với ESP32-S3 N8R2
+ *  - Auto-publish IP qua MQTT (smarthome/camera/ip)
+ *  - Điều khiển Flash LED từ xa (smarthome/camera/flash)
  *  - MJPEG Stream trên port 81
  * ============================================
  *  BOARD: AI Thinker ESP32-CAM

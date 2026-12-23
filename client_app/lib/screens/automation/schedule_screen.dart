@@ -112,16 +112,21 @@ class _AutomationTabState extends State<AutomationTab> {
               : rDays.join(", "));
 
       final deviceId = d['device_id']?.toString() ?? '';
+      final tempVal = d['temperature'];
+      final actionLabel = d['action'] == true
+          ? (tempVal != null
+              ? "${widget.lang == 'en' ? 'ON' : 'BẬT'} • $tempVal°C"
+              : (widget.lang == 'en' ? "ON" : "BẬT"))
+          : (widget.lang == 'en' ? "OFF" : "TẮT");
       mapped.add({
         "id": d['id']?.toString() ?? '',
         "device_id": deviceId,
         "time": time12,
         "ampm": ampm,
         "name": _getDeviceName(deviceId),
-        "action": d['action'] == true
-            ? (widget.lang == 'en' ? "ON" : "BẬT")
-            : (widget.lang == 'en' ? "OFF" : "TẮT"),
+        "action": actionLabel,
         "actionBool": d['action'] == true,
+        "temperature": tempVal is num ? tempVal.round() : null,
         "repeat": repeatStr,
         "icon": _getDeviceIcon(deviceId),
         "color": _getDeviceColor(deviceId),
@@ -179,7 +184,18 @@ class _AutomationTabState extends State<AutomationTab> {
         ? existingItem!['device_id'] as String
         : (allDevices.isNotEmpty ? allDevices.first['device_id'] as String : 'led_1');
     bool selectedAction = isEditMode ? (existingItem!['actionBool'] as bool) : true;
+    int selectedTemp = isEditMode && existingItem!['temperature'] is int
+        ? (existingItem['temperature'] as int).clamp(16, 30)
+        : 25;
     bool saving = false;
+
+    bool isAcDevice(String devId) {
+      final d = allDevices.firstWhere(
+        (x) => x['device_id'] == devId,
+        orElse: () => {},
+      );
+      return (d['type']?.toString().toLowerCase() ?? '') == 'ac';
+    }
 
     showModalBottomSheet(
       context: context,
@@ -442,6 +458,36 @@ class _AutomationTabState extends State<AutomationTab> {
                                         ),
                                       ],
                                     ),
+                                    if (isAcDevice(selectedDevice) && selectedAction) ...[
+                                      Divider(color: Colors.white.withValues(alpha: 0.14)),
+                                      Row(
+                                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          const Text(
+                                            "Nhiệt độ điều hòa:",
+                                            style: TextStyle(color: Colors.white, fontSize: 14),
+                                          ),
+                                          Text(
+                                            "$selectedTemp°C",
+                                            style: const TextStyle(
+                                              color: Color(0xFF38BDF8),
+                                              fontSize: 16,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      Slider(
+                                        value: selectedTemp.toDouble(),
+                                        min: 16,
+                                        max: 30,
+                                        divisions: 14,
+                                        activeColor: const Color(0xFF38BDF8),
+                                        inactiveColor: Colors.white24,
+                                        onChanged: (v) =>
+                                            setStatePopup(() => selectedTemp = v.round()),
+                                      ),
+                                    ],
                                   ],
                                 ),
                               ),
@@ -488,6 +534,8 @@ class _AutomationTabState extends State<AutomationTab> {
                                         final payload = {
                                           "device_id": selectedDevice,
                                           "action": selectedAction,
+                                          if (isAcDevice(selectedDevice) && selectedAction)
+                                            "temperature": selectedTemp,
                                           "time": timeStr,
                                           "repeated_days": rDays,
                                           "is_active": true,

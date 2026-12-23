@@ -415,6 +415,53 @@ class ApiService {
     }
   }
 
+  // === NHẬT KÝ HOẠT ĐỘNG & NGỮ CẢNH 1 CHẠM ===
+
+  static Future<List<Map<String, dynamic>>> getDeviceLogs({
+    String? deviceId,
+    int limit = 50,
+  }) async {
+    try {
+      final q = deviceId != null && deviceId.isNotEmpty
+          ? '?device_id=${Uri.encodeComponent(deviceId)}&limit=$limit'
+          : '?limit=$limit';
+      final response = await http
+          .get(
+            Uri.parse('${Constants.baseUrl}/devices/logs$q'),
+            headers: await _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode == 200) {
+        final list = jsonDecode(utf8.decode(response.bodyBytes)) as List<dynamic>;
+        return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+    } catch (e) {
+      print("❌ Lỗi lấy nhật ký hoạt động: $e");
+    }
+    return [];
+  }
+
+  static Future<Map<String, dynamic>> runQuickScene(String sceneId) async {
+    try {
+      final response = await http
+          .post(
+            Uri.parse('${Constants.baseUrl}/scenes/$sceneId/run'),
+            headers: await _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode == 200) {
+        final body = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+        return {"success": true, "message": body['message'] ?? "Đã kích hoạt ngữ cảnh!"};
+      }
+      return {
+        "success": false,
+        "message": _extractError(response, "Không thể chạy ngữ cảnh"),
+      };
+    } catch (e) {
+      return {"success": false, "message": "Lỗi kết nối Server: $e"};
+    }
+  }
+
   // === THỐNG KÊ THỰC TẾ ===
 
   static Future<Map<String, dynamic>?> getAnalyticsSummary() async {

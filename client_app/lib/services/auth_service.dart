@@ -76,16 +76,20 @@ class AuthService {
     bool enableBiometric = true,
   }) async {
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('jwt_token') ?? '';
       final response = await http
           .post(
             Uri.parse('$baseUrl/set-password'),
-            headers: _headers,
+            headers: {
+              ..._headers,
+              if (token.isNotEmpty) 'Authorization': 'Bearer $token',
+            },
             body: jsonEncode({'email': email, 'new_password': newPassword}),
           )
           .timeout(const Duration(seconds: 12));
-      final data = jsonDecode(response.body) as AuthResult;
+      final data = jsonDecode(utf8.decode(response.bodyBytes)) as AuthResult;
       if (response.statusCode == 200) {
-        final prefs = await SharedPreferences.getInstance();
         await prefs.setBool('needs_password', false);
         await CredentialStorageService.updatePasswordForEmail(
           email,

@@ -23,6 +23,8 @@ from app.services.device_control_service import (
     default_ir_config,
     normalize_device_doc,
     get_accessible_devices_for_user,
+    get_device_authorized_emails,
+    get_user_device_role,
     assert_device_permission,
     apply_device_control,
 )
@@ -106,8 +108,8 @@ async def get_available_pins():
     used_pins = await collection.distinct("gpio_pin")
     used_pins = [p for p in used_pins if p is not None]
 
-    # Các chân cứng (Hardware Pins) đã gắn cảm biến/nút
-    hardcoded_pins = [5, 4, 0, 2]  # D1, D2, D3(Nút 1), D4(Nút 2)
+    # Các chân cứng (Hardware Pins) đã gắn cảm biến/nút/IR trên ESP32-S3 N8R2
+    hardcoded_pins = settings.ESP32_HARDCODED_PINS
 
     available = []
     for label, pin in settings.ESP32_PIN_MAP.items():
@@ -186,10 +188,13 @@ async def create_device(
     await collection.insert_one(new_device.copy())
     normalized = normalize_device_doc(new_device, user_email=user_email)
 
-    await ws_manager.broadcast({
-        "event": "device_added",
-        "data": {**normalized, "created_at": str(now), "updated_at": str(now)},
-    })
+    await ws_manager.broadcast_to_users(
+        {
+            "event": "device_added",
+            "data": {**normalized, "created_at": str(now), "updated_at": str(now)},
+        },
+        allowed_emails={user_email} if user_email else None,
+    )
     return {"message": "Thêm thành công", "data": normalized}
 
 
@@ -226,10 +231,14 @@ async def update_device_info(
     updated = await collection.find_one({"device_id": device_id}, {"_id": 0})
     normalized = normalize_device_doc(updated, user_email=user_email)
 
-    await ws_manager.broadcast({
-        "event": "device_updated",
-        "data": {**normalized, "updated_at": str(update_fields["updated_at"])},
-    })
+    allowed_emails = await get_device_authorized_emails(updated or device)
+    await ws_manager.broadcast_to_users(
+        {
+            "event": "device_updated",
+            "data": {**normalized, "updated_at": str(update_fields["updated_at"])},
+        },
+        allowed_emails=allowed_emails,
+    )
     return {"message": "Cập nhật thành công", "data": normalized}
 
 
@@ -245,11 +254,15 @@ async def delete_device(
 
     await assert_device_permission(device, user_email, {"owner", "admin"})
 
+    allowed_emails = await get_device_authorized_emails(device)
     await collection.delete_one({"device_id": device_id})
     await db.db["schedules"].delete_many({"device_id": device_id})
     await db.db["device_logs"].delete_many({"device_id": device_id})
     await db.db["device_shares"].delete_many({"device_id": device_id})
-    await ws_manager.broadcast({"event": "device_deleted", "data": {"device_id": device_id}})
+    await ws_manager.broadcast_to_users(
+        {"event": "device_deleted", "data": {"device_id": device_id}},
+        allowed_emails=allowed_emails,
+    )
     return {"message": "Đã xóa"}
 
 
@@ -564,17 +577,20 @@ async def invite_member_via_gmail(
         accept_url,
     )
 
-    await ws_manager.broadcast({
-        "event": "share_invite",
-        "data": {
-            "device_id": device_id,
-            "device_name": device.get("name", device_id),
-            "shared_with_email": target_email,
-            "owner_name": inviter_name,
-            "role": role,
-            "status": new_status,
+    await ws_manager.broadcast_to_users(
+        {
+            "event": "share_invite",
+            "data": {
+                "device_id": device_id,
+                "device_name": device.get("name", device_id),
+                "shared_with_email": target_email,
+                "owner_name": inviter_name,
+                "role": role,
+                "status": new_status,
+            },
         },
-    })
+        allowed_emails={owner_email, user_email, target_email},
+    )
 
     return {
         "message": f"Đã gửi email mời chia sẻ thiết bị tới {target_email}!",
@@ -813,6 +829,148 @@ async def get_analytics_summary(
         "total_devices": len(devices),
         "weekly": day_buckets,
         "devices": device_stats,
+    }
+
+
+# ============================================================
+# 4B. NHẬT KÝ HOẠT ĐỘNG (ACTIVITY LOG) & NGỮ CẢNH 1 CHẠM (SCENES)
+# ============================================================
+
+SOURCE_LABELS_VI = {
+    "app": "Ứng dụng",
+    "ac_panel": "Bảng điều hòa",
+    "ai_voice": "Trợ lý AI",
+    "scheduler": "Lịch trình tự động",
+    "physical_button": "Nút bấm vật lý",
+    "scene": "Ngữ cảnh 1 chạm",
+}
+
+
+@router.get("/devices/logs")
+async def get_device_activity_logs(
+    device_id: Optional[str] = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    user_email: Optional[str] = Depends(get_optional_user_email),
+):
+    accessible = await get_accessible_devices_for_user(user_email)
+    dev_map = {d["device_id"]: d for d in accessible}
+    if not dev_map:
+        return []
+
+    query: dict = {"device_id": {"$in": list(dev_map.keys())}}
+    if device_id:
+        if device_id not in dev_map:
+            raise HTTPException(status_code=403, detail="Bạn không có quyền xem nhật ký thiết bị này.")
+        query["device_id"] = device_id
+
+    logs = await db.db["device_logs"].find(query).sort("timestamp", -1).to_list(limit)
+
+    actor_emails = {lg.get("actor_email") for lg in logs if lg.get("actor_email")}
+    user_name_map: dict[str, str] = {}
+    if actor_emails:
+        users = await db.db["users"].find(
+            {"email": {"$in": list(actor_emails)}},
+            {"email": 1, "full_name": 1, "_id": 0},
+        ).to_list(100)
+        user_name_map = {u["email"]: u.get("full_name") or u["email"].split("@")[0] for u in users}
+
+    items = []
+    for lg in logs:
+        did = lg.get("device_id", "")
+        dev = dev_map.get(did, {})
+        src = str(lg.get("source") or "app")
+        actor = lg.get("actor_email") or ""
+        ts = lg.get("timestamp")
+        items.append({
+            "id": str(lg.get("_id", "")),
+            "device_id": did,
+            "device_name": dev.get("name", did),
+            "device_type": dev.get("type", "unknown"),
+            "room": dev.get("room", ""),
+            "status": bool(lg.get("status", False)),
+            "temperature": lg.get("temperature"),
+            "ac_mode": lg.get("ac_mode"),
+            "fan_speed": lg.get("fan_speed"),
+            "source": src,
+            "source_label": SOURCE_LABELS_VI.get(src, src),
+            "actor_email": actor,
+            "actor_name": user_name_map.get(actor, actor.split("@")[0] if actor else ""),
+            "timestamp": ts.isoformat() + "Z" if isinstance(ts, datetime) else str(ts or ""),
+        })
+    return items
+
+
+@router.post("/scenes/{scene_id}/run")
+async def run_quick_scene(
+    scene_id: str,
+    user_email: Optional[str] = Depends(get_optional_user_email),
+):
+    """Chạy ngữ cảnh 1 chạm: 'home' (Về nhà), 'sleep' (Đi ngủ), 'away' (Ra ngoài), 'relax' (Thư giãn)."""
+    scene = scene_id.strip().lower()
+    if scene not in {"home", "sleep", "away", "relax"}:
+        raise HTTPException(status_code=400, detail="Ngữ cảnh không hợp lệ (home, sleep, away, relax).")
+
+    accessible = await get_accessible_devices_for_user(user_email)
+    affected = []
+
+    for dev_summary in accessible:
+        raw_dev = await db.db["devices"].find_one({"device_id": dev_summary["device_id"]})
+        if not raw_dev:
+            continue
+        role = await get_user_device_role(raw_dev, user_email)
+        if role not in {"owner", "admin", "control"}:
+            continue
+
+        dev_type = str(raw_dev.get("type", "unknown")).lower()
+        is_light = dev_type in {"light", "led"}
+        is_ac = dev_type == "ac"
+        is_fan = dev_type == "fan"
+
+        if scene == "away":
+            await apply_device_control(raw_dev, status=False, source="scene", actor_email=user_email)
+            affected.append(raw_dev.get("name", raw_dev["device_id"]))
+        elif scene == "home":
+            if is_light:
+                await apply_device_control(raw_dev, status=True, source="scene", actor_email=user_email)
+                affected.append(raw_dev.get("name", raw_dev["device_id"]))
+            elif is_ac:
+                await apply_device_control(
+                    raw_dev, status=True, temperature=25, ac_mode="cool", fan_speed="auto",
+                    source="scene", actor_email=user_email,
+                )
+                affected.append(raw_dev.get("name", raw_dev["device_id"]))
+        elif scene == "sleep":
+            if is_light:
+                await apply_device_control(raw_dev, status=False, source="scene", actor_email=user_email)
+                affected.append(raw_dev.get("name", raw_dev["device_id"]))
+            elif is_ac:
+                await apply_device_control(
+                    raw_dev, status=True, temperature=27, ac_mode="cool", fan_speed="low",
+                    source="scene", actor_email=user_email,
+                )
+                affected.append(raw_dev.get("name", raw_dev["device_id"]))
+        elif scene == "relax":
+            if is_ac:
+                await apply_device_control(
+                    raw_dev, status=True, temperature=24, ac_mode="cool", fan_speed="medium",
+                    source="scene", actor_email=user_email,
+                )
+                affected.append(raw_dev.get("name", raw_dev["device_id"]))
+            elif is_fan:
+                await apply_device_control(raw_dev, status=True, source="scene", actor_email=user_email)
+                affected.append(raw_dev.get("name", raw_dev["device_id"]))
+
+    labels = {
+        "home": "Về nhà",
+        "sleep": "Đi ngủ",
+        "away": "Ra ngoài",
+        "relax": "Thư giãn",
+    }
+    return {
+        "message": f"Đã kích hoạt ngữ cảnh \"{labels[scene]}\" ({len(affected)} thiết bị)",
+        "scene": scene,
+        "affected_count": len(affected),
+        "affected": affected,
     }
 
 

@@ -23,6 +23,7 @@ import '../../widgets/liquid_glass.dart';
 import '../auth/login_screen.dart';
 import '../automation/schedule_screen.dart';
 import '../device/ac_control_sheet.dart';
+import '../device/activity_log_screen.dart';
 import '../device/share_device_screen.dart';
 
 typedef JsonMap = Map<String, dynamic>;
@@ -1279,6 +1280,21 @@ class _HomeTabState extends State<_HomeTab> {
         _ => 'Làm lạnh',
       };
 
+  Future<void> _runScene(String sceneId) async {
+    HapticFeedback.mediumImpact();
+    final res = await ApiService.runQuickScene(sceneId);
+    if (!mounted) return;
+    showLiquidGlassSnackBar(
+      context,
+      res['message']?.toString() ?? '',
+      isSuccess: res['success'] == true,
+      isError: res['success'] != true,
+    );
+    if (res['success'] == true) {
+      _loadAllDevices();
+    }
+  }
+
   IconData _getIcon(String? type) => switch (type) {
         'light' || 'led' => Icons.lightbulb_rounded,
         'fan' => Icons.mode_fan_off_rounded,
@@ -1510,6 +1526,29 @@ class _HomeTabState extends State<_HomeTab> {
                   ],
                 ),
               ),
+              const SizedBox(height: 10),
+              LiquidGlassButton(
+                borderRadius: 16,
+                opacity: 0.14,
+                tint: const Color(0xFF34D399),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  Navigator.push(
+                    context,
+                    CupertinoPageRoute(
+                      builder: (_) => ActivityLogScreen(deviceId: id, deviceName: name),
+                    ),
+                  );
+                },
+                child: const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.history_rounded, color: Colors.white, size: 19),
+                    SizedBox(width: 8),
+                    Text("Xem nhật ký hoạt động", style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                  ],
+                ),
+              ),
               if (canManage) ...[
                 const SizedBox(height: 10),
                 LiquidGlassButton(
@@ -1554,6 +1593,11 @@ class _HomeTabState extends State<_HomeTab> {
     final roomCtrl = TextEditingController(text: device['room']?.toString() ?? 'Phòng Khách');
     String selectedType = device['type']?.toString() ?? 'light';
     if (selectedType == 'led') selectedType = 'light';
+    final int? currentPin = (device['gpio_pin'] is num) ? (device['gpio_pin'] as num).toInt() : null;
+    int? selectedGpioPin = currentPin;
+    bool isInverted = device['is_inverted'] == true;
+    List<Map<String, dynamic>> availablePins = [];
+    bool pinsLoaded = false;
     final irCfg = device['ir_config'];
     String irProtocol = (irCfg is Map ? irCfg['protocol']?.toString() : null) ?? 'DAIKIN';
     final irNodeCtrl = TextEditingController(
@@ -1568,7 +1612,16 @@ class _HomeTabState extends State<_HomeTab> {
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
-        builder: (sheetCtx, setSheetState) => Padding(
+        builder: (sheetCtx, setSheetState) {
+          if (!pinsLoaded) {
+            pinsLoaded = true;
+            ApiService.getAvailablePins().then((pins) {
+              if (sheetCtx.mounted) {
+                setSheetState(() => availablePins = pins);
+              }
+            });
+          }
+          return Padding(
           padding: EdgeInsets.fromLTRB(
             14,
             0,
@@ -1687,6 +1740,67 @@ class _HomeTabState extends State<_HomeTab> {
                       hintText: "IR Node ID (vd: esp_ir_1)",
                       prefixIcon: Icons.router_rounded,
                     ),
+                  ] else ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      "Chân GPIO ESP32-S3 N8R2 (Demo Pinout)",
+                      style: TextStyle(color: Colors.white.withValues(alpha: 0.72), fontSize: 12),
+                    ),
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(14),
+                        color: Colors.white.withValues(alpha: 0.08),
+                        border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<int?>(
+                          value: availablePins.any((p) => (p['pin'] as num?)?.toInt() == selectedGpioPin)
+                              ? selectedGpioPin
+                              : null,
+                          isExpanded: true,
+                          dropdownColor: const Color(0xFF0F172A),
+                          style: const TextStyle(color: Colors.white, fontSize: 13),
+                          hint: const Text("Chưa gán chân GPIO", style: TextStyle(color: Colors.white54)),
+                          items: [
+                            const DropdownMenuItem<int?>(
+                              value: null,
+                              child: Text("Không gán (chỉ điều khiển ảo / topic riêng)"),
+                            ),
+                            ...availablePins.map((p) {
+                              final pinNum = (p['pin'] as num).toInt();
+                              final label = p['label']?.toString() ?? 'GPIO $pinNum';
+                              final isUsed = p['is_used'] == true && pinNum != currentPin;
+                              return DropdownMenuItem<int?>(
+                                value: pinNum,
+                                enabled: !isUsed,
+                                child: Text(
+                                  isUsed ? "$label (Đã dùng)" : label,
+                                  style: TextStyle(color: isUsed ? Colors.white38 : Colors.white),
+                                ),
+                              );
+                            }),
+                          ],
+                          onChanged: (val) => setSheetState(() => selectedGpioPin = val),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          "Relay kích mức thấp (Active Low)",
+                          style: TextStyle(color: Colors.white.withValues(alpha: 0.75), fontSize: 12.5),
+                        ),
+                        Switch(
+                          value: isInverted,
+                          activeThumbColor: const Color(0xFF38BDF8),
+                          onChanged: (v) => setSheetState(() => isInverted = v),
+                        ),
+                      ],
+                    ),
                   ],
                   const SizedBox(height: 16),
                   LiquidGlassButton(
@@ -1700,6 +1814,8 @@ class _HomeTabState extends State<_HomeTab> {
                         "name": nameCtrl.text.trim(),
                         "room": roomCtrl.text.trim().isEmpty ? "Phòng Khách" : roomCtrl.text.trim(),
                         "type": selectedType,
+                        if (selectedType != 'ac') "gpio_pin": selectedGpioPin,
+                        if (selectedType != 'ac') "is_inverted": isInverted,
                         if (selectedType == 'ac') "ir_protocol": irProtocol,
                         if (selectedType == 'ac') "ir_node_id": irNodeCtrl.text.trim(),
                       };
@@ -1723,7 +1839,8 @@ class _HomeTabState extends State<_HomeTab> {
               ),
             ),
           ),
-        ),
+        );
+        },
       ),
     );
   }
@@ -1735,6 +1852,10 @@ class _HomeTabState extends State<_HomeTab> {
     final irNodeCtrl = TextEditingController(text: "esp_ir_1");
     String selectedType = "light";
     String selectedIrProtocol = "DAIKIN";
+    int? selectedGpioPin;
+    bool isInverted = false;
+    List<Map<String, dynamic>> availablePins = [];
+    bool pinsLoaded = false;
     bool saving = false;
     const protocols = ['DAIKIN', 'PANASONIC', 'LG', 'SAMSUNG', 'MITSUBISHI', 'GREE', 'CASPER', 'COOLIX'];
 
@@ -1743,7 +1864,16 @@ class _HomeTabState extends State<_HomeTab> {
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
-        builder: (sheetCtx, setSheetState) => Padding(
+        builder: (sheetCtx, setSheetState) {
+          if (!pinsLoaded) {
+            pinsLoaded = true;
+            ApiService.getAvailablePins().then((pins) {
+              if (sheetCtx.mounted) {
+                setSheetState(() => availablePins = pins);
+              }
+            });
+          }
+          return Padding(
           padding: EdgeInsets.fromLTRB(
             14,
             0,
@@ -1875,6 +2005,67 @@ class _HomeTabState extends State<_HomeTab> {
                       hintText: "IR Node ID (vd: esp_ir_1)",
                       prefixIcon: Icons.router_rounded,
                     ),
+                  ] else ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      "Chân GPIO ESP32-S3 N8R2 (Demo Pinout)",
+                      style: TextStyle(color: Colors.white.withValues(alpha: 0.72), fontSize: 12.5),
+                    ),
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(14),
+                        color: Colors.white.withValues(alpha: 0.08),
+                        border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<int?>(
+                          value: availablePins.any((p) => (p['pin'] as num?)?.toInt() == selectedGpioPin)
+                              ? selectedGpioPin
+                              : null,
+                          isExpanded: true,
+                          dropdownColor: const Color(0xFF0F172A),
+                          style: const TextStyle(color: Colors.white, fontSize: 13),
+                          hint: const Text("Chọn chân GPIO (tùy chọn)", style: TextStyle(color: Colors.white54)),
+                          items: [
+                            const DropdownMenuItem<int?>(
+                              value: null,
+                              child: Text("Không gán chân GPIO"),
+                            ),
+                            ...availablePins.map((p) {
+                              final pinNum = (p['pin'] as num).toInt();
+                              final label = p['label']?.toString() ?? 'GPIO $pinNum';
+                              final isUsed = p['is_used'] == true;
+                              return DropdownMenuItem<int?>(
+                                value: pinNum,
+                                enabled: !isUsed,
+                                child: Text(
+                                  isUsed ? "$label (Đã dùng)" : label,
+                                  style: TextStyle(color: isUsed ? Colors.white38 : Colors.white),
+                                ),
+                              );
+                            }),
+                          ],
+                          onChanged: (val) => setSheetState(() => selectedGpioPin = val),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          "Relay kích mức thấp (Active Low)",
+                          style: TextStyle(color: Colors.white.withValues(alpha: 0.75), fontSize: 12.5),
+                        ),
+                        Switch(
+                          value: isInverted,
+                          activeThumbColor: const Color(0xFF38BDF8),
+                          onChanged: (v) => setSheetState(() => isInverted = v),
+                        ),
+                      ],
+                    ),
                   ],
                   const SizedBox(height: 18),
                   LiquidGlassButton(
@@ -1896,6 +2087,8 @@ class _HomeTabState extends State<_HomeTab> {
                         "name": nameCtrl.text.trim(),
                         "type": selectedType,
                         "room": roomCtrl.text.trim().isEmpty ? "Phòng Khách" : roomCtrl.text.trim(),
+                        if (selectedType != 'ac' && selectedGpioPin != null) "gpio_pin": selectedGpioPin,
+                        if (selectedType != 'ac') "is_inverted": isInverted,
                         if (selectedType == 'ac') "temperature": 25,
                         if (selectedType == 'ac') "ir_protocol": selectedIrProtocol,
                         if (selectedType == 'ac') "ir_node_id": irNodeCtrl.text.trim(),
@@ -1918,7 +2111,8 @@ class _HomeTabState extends State<_HomeTab> {
               ),
             ),
           ),
-        ),
+        );
+        },
       ),
     );
   }
@@ -1999,12 +2193,24 @@ class _HomeTabState extends State<_HomeTab> {
                     LiquidGlassButton(
                       borderRadius: 16,
                       padding: const EdgeInsets.all(11),
+                      tint: const Color(0xFF34D399),
+                      opacity: 0.18,
+                      onTap: () => Navigator.push(
+                        context,
+                        CupertinoPageRoute(builder: (_) => const ActivityLogScreen()),
+                      ),
+                      child: const Icon(Icons.history_rounded, color: Color(0xFF6EE7B7), size: 20),
+                    ),
+                    const SizedBox(width: 8),
+                    LiquidGlassButton(
+                      borderRadius: 16,
+                      padding: const EdgeInsets.all(11),
                       tint: const Color(0xFF22D3EE),
                       opacity: 0.18,
                       onTap: _showCameraStream,
                       child: const Icon(Icons.videocam_rounded, color: Color(0xFF67E8F9), size: 20),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 8),
                     LiquidGlassButton(
                       borderRadius: 16,
                       padding: const EdgeInsets.all(11),
@@ -2162,7 +2368,56 @@ class _HomeTabState extends State<_HomeTab> {
                 );
               }),
             ],
-            const SizedBox(height: 24),
+            const SizedBox(height: 18),
+            Text(
+              widget.lang == 'en' ? "Quick Scenes" : "Ngữ cảnh 1 chạm",
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 16.5,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 44,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(),
+                children: [
+                  ('home', 'Về nhà', Icons.home_rounded, const Color(0xFF38BDF8)),
+                  ('sleep', 'Đi ngủ', Icons.nightlight_round, const Color(0xFF818CF8)),
+                  ('relax', 'Thư giãn', Icons.weekend_rounded, const Color(0xFF34D399)),
+                  ('away', 'Ra ngoài', Icons.directions_walk_rounded, const Color(0xFFFB7185)),
+                ].map((scene) {
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 10),
+                    child: LiquidGlassButton(
+                      borderRadius: 16,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                      tint: scene.$4,
+                      opacity: 0.20,
+                      onTap: () => _runScene(scene.$1),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(scene.$3, color: scene.$4, size: 17),
+                          const SizedBox(width: 7),
+                          Text(
+                            scene.$2,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+            const SizedBox(height: 22),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [

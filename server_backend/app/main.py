@@ -65,20 +65,31 @@ def read_root():
     return {"message": "IoT SmartHome Server - MongoDB + MQTT!"}
 
 
+@app.get("/health")
+def health_check():
+    """Endpoint siêu nhẹ để Render healthcheck & UptimeRobot ping mỗi 5 phút giữ server luôn tỉnh."""
+    return {
+        "status": "ok",
+        "db_connected": db.db is not None,
+        "mqtt_connected": mqtt.connected,
+        "ai_mode": f"fast_path+groq:{settings.GROQ_MODEL}" if settings.GROQ_API_KEY else "fast_path+local",
+    }
+
+
 # ═════════════════════════════════
 # WEBSOCKET ENDPOINT
 # ═════════════════════════════════
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
-    print(f"📡 New WS connection request from {websocket.client}")
-    await ws_manager.connect(websocket)
+    from app.core.security import decode_access_token
+    from app.services.device_control_service import get_accessible_devices_for_user
+
+    token = websocket.query_params.get("token", "")
+    user_email = decode_access_token(token) if token else None
+    print(f"📡 New WS connection request from {websocket.client} ({user_email or 'guest'})")
+    await ws_manager.connect(websocket, user_email=user_email)
     try:
         if db.db is not None:
-            from app.core.security import decode_access_token
-            from app.services.device_control_service import get_accessible_devices_for_user
-
-            token = websocket.query_params.get("token", "")
-            user_email = decode_access_token(token) if token else None
             devices = await get_accessible_devices_for_user(user_email)
 
             sensor = await db.db["sensors"].find_one({}, {"_id": 0}, sort=[("timestamp", -1)])
