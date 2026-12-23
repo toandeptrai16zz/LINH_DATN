@@ -60,14 +60,14 @@ app.include_router(ai_chat.router, tags=["ai"])
 
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 def read_root():
     return {"message": "IoT SmartHome Server - MongoDB + MQTT!"}
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
-    """Endpoint siêu nhẹ để Render healthcheck & UptimeRobot ping mỗi 5 phút giữ server luôn tỉnh."""
+    """Endpoint siêu nhẹ (hỗ trợ cả GET & HEAD cho UptimeRobot) để giữ server luôn tỉnh."""
     return {
         "status": "ok",
         "db_connected": db.db is not None,
