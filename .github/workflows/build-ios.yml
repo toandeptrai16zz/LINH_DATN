@@ -6,13 +6,14 @@ on:
     branches: [ main ]
     paths:
       - 'client_app/**'
+      - '.github/workflows/build-ios.yml'
 
 permissions:
   contents: write
 
 jobs:
   build-ios:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     defaults:
       run:
         working-directory: client_app
