@@ -5,6 +5,9 @@ on:
   push:
     branches: [ main ]
 
+permissions:
+  contents: write
+
 jobs:
   build-ios:
     runs-on: macos-latest
@@ -146,3 +149,13 @@ jobs:
         with:
           name: SmartHome-IPA
           path: client_app/SmartHome.ipa
+
+      - name: Publish SmartHome.ipa to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: NexHome SmartHome (Bản mới nhất)
+          files: client_app/SmartHome.ipa
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

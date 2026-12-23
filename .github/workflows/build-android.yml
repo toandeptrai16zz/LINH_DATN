@@ -36,6 +36,23 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Patch flutter_tts for AGP 9 built-in Kotlin compatibility
+        run: |
+          python3 - <<'PY'
+          import os, glob, re
+          pub_cache = os.environ.get("PUB_CACHE", os.path.expanduser("~/.pub-cache"))
+          for path in glob.glob(os.path.join(pub_cache, "hosted/pub.dev/flutter_tts-*/android/build.gradle")):
+              with open(path, "r", encoding="utf-8") as f:
+                  txt = f.read()
+              txt = re.sub(r"apply\s+plugin:\s*['\"]kotlin-android['\"]\s*\n?", "", txt)
+              txt = re.sub(r"\n?\s*kotlinOptions\s*\{[^}]*\}\s*", "\n", txt, flags=re.S)
+              if "compilerOptions" not in txt:
+                  txt += "\nkotlin {\n    compilerOptions {\n        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11\n    }\n}\n"
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(txt)
+              print("Patched AGP 9 compatibility:", path)
+          PY
+
       - name: Build Android Release APK
         run: flutter build apk --release
 
