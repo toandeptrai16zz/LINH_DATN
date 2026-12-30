@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:web_socket_channel/io.dart';
@@ -42,13 +43,15 @@ class WebSocketService {
           ? rawUri.replace(queryParameters: {...rawUri.queryParameters, 'token': token})
           : rawUri;
 
-      _channel = IOWebSocketChannel.connect(
-        uri,
-        headers: {
-          "Bypass-Tunnel-Reminder": "true",
-          "ngrok-skip-browser-warning": "true",
-        },
-      );
+      _channel = kIsWeb
+          ? WebSocketChannel.connect(uri)
+          : IOWebSocketChannel.connect(
+              uri,
+              headers: {
+                "Bypass-Tunnel-Reminder": "true",
+                "ngrok-skip-browser-warning": "true",
+              },
+            );
 
       print('🔌 WebSocket Attempting to connect to $_wsUrl...');
       _isConnected = true;
