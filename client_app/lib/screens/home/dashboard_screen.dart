@@ -1097,9 +1097,45 @@ class _HomeTabState extends State<_HomeTab> {
   DateTime? _lastSecretTapAt;
   String currentTemp = "--";
   String currentHum = "--";
+  double pzemVoltage = 0.0;
+  double pzemCurrent = 0.0;
+  double pzemPower = 0.0;
+  double pzemEnergy = 0.0;
+  double pzemFreq = 50.0;
+  double pzemPf = 0.0;
+  bool pzemOnline = false;
+  Map<String, JsonMap> livePowerByDevice = {};
   StreamSubscription? _wsSubscription;
   List<JsonMap> devices = [];
   List<JsonMap> pendingInvites = [];
+
+  void _applyPowerPayload(Map<dynamic, dynamic> raw) {
+    final v = (raw['voltage'] as num?)?.toDouble() ?? 0.0;
+    final i = (raw['current'] as num?)?.toDouble() ?? 0.0;
+    final p = (raw['power'] as num?)?.toDouble() ?? 0.0;
+    final e = (raw['energy'] as num?)?.toDouble() ?? 0.0;
+    final f = (raw['frequency'] as num?)?.toDouble() ?? 50.0;
+    final pf = (raw['pf'] as num?)?.toDouble() ?? 0.0;
+    final perDevRaw = raw['per_device'];
+    final nextMap = <String, JsonMap>{};
+    if (perDevRaw is Map) {
+      perDevRaw.forEach((k, val) {
+        if (val is Map) {
+          nextMap[k.toString()] = JsonMap.from(val);
+        }
+      });
+    }
+    pzemVoltage = v;
+    pzemCurrent = i;
+    pzemPower = p;
+    pzemEnergy = e;
+    pzemFreq = f;
+    pzemPf = pf;
+    pzemOnline = v > 10.0;
+    if (nextMap.isNotEmpty) {
+      livePowerByDevice = nextMap;
+    }
+  }
 
   @override
   void initState() {
@@ -1126,12 +1162,14 @@ class _HomeTabState extends State<_HomeTab> {
           currentTemp = data['temperature']?.toString() ?? currentTemp;
           currentHum = data['humidity']?.toString() ?? currentHum;
         });
+      } else if (event == 'power' && data is Map) {
+        setState(() => _applyPowerPayload(data));
       } else if (event == 'device_update') {
         final idx = devices.indexWhere((d) => d['device_id'] == data['device_id']);
         if (idx != -1 && data is Map) {
           setState(() {
             devices[idx]['status'] = data['status'] as bool? ?? devices[idx]['status'];
-            for (final key in ['temperature', 'value', 'ac_mode', 'fan_speed', 'swing', 'ir_config']) {
+            for (final key in ['temperature', 'value', 'ac_mode', 'fan_speed', 'swing', 'ir_config', 'ac_present', 'hw_fault']) {
               if (data.containsKey(key) && data[key] != null) {
                 devices[idx][key] = data[key];
               }
@@ -1176,6 +1214,10 @@ class _HomeTabState extends State<_HomeTab> {
           currentTemp = sensor['temperature']?.toString() ?? currentTemp;
           currentHum = sensor['humidity']?.toString() ?? currentHum;
         }
+        final pwr = data['power'];
+        if (pwr is Map && pwr.isNotEmpty) {
+          _applyPowerPayload(pwr);
+        }
         final devList = data['devices'] as List<dynamic>?;
         if (devList != null) {
           setState(() {
@@ -1198,11 +1240,13 @@ class _HomeTabState extends State<_HomeTab> {
       ApiService.getAllDevices(),
       ApiService.getSensorData(),
       ApiService.getPendingShareInvites(),
+      ApiService.getLatestPower(),
     ]);
     if (!mounted) return;
     final allDevices = results[0] as List<JsonMap>;
     final sensorData = results[1] as JsonMap?;
     final invites = results[2] as List<JsonMap>;
+    final powerData = results[3] as JsonMap?;
 
     setState(() {
       devices = allDevices;
@@ -1210,6 +1254,9 @@ class _HomeTabState extends State<_HomeTab> {
       if (sensorData != null) {
         currentTemp = sensorData['temperature']?.toString() ?? "--";
         currentHum = sensorData['humidity']?.toString() ?? "--";
+      }
+      if (powerData != null) {
+        _applyPowerPayload(powerData);
       }
       isLoading = false;
     });
@@ -2526,6 +2573,8 @@ class _HomeTabState extends State<_HomeTab> {
                 ),
               ],
             ),
+            const SizedBox(height: 12),
+            _buildPzemLiveCard(),
             if (pendingInvites.isNotEmpty) ...[
               const SizedBox(height: 16),
               ...pendingInvites.map((inv) {
@@ -2780,12 +2829,38 @@ class _HomeTabState extends State<_HomeTab> {
               badgeText = isReadOnly ? "Chỉ xem" : "$tempInt°C";
               badgeColor = isReadOnly ? const Color(0xFF818CF8) : const Color(0xFF38BDF8);
             } else {
-              statusText = isOn
-                  ? (widget.lang == 'en' ? "Active" : "Đang bật")
-                  : (widget.lang == 'en' ? "Off" : "Đã tắt");
-              if (isShared) {
-                badgeText = isReadOnly ? "Chỉ xem" : "Chia sẻ";
-                badgeColor = isReadOnly ? const Color(0xFF818CF8) : const Color(0xFF34D399);
+              final liveCh = livePowerByDevice[id];
+              final hasRelayPin = d['gpio_pin'] is num && [12, 8, 7].contains((d['gpio_pin'] as num).toInt());
+              final chV = (liveCh?['voltage'] as num?)?.toDouble() ?? (isOn && pzemOnline ? pzemVoltage : 0.0);
+              final chW = (liveCh?['power'] as num?)?.toDouble() ?? 0.0;
+              final chI = (liveCh?['current'] as num?)?.toDouble() ?? 0.0;
+              final hwFault = liveCh?['hw_fault'] == true || d['hw_fault'] == true;
+              final acPresent = liveCh?['ac_present'] == true || d['ac_present'] == true;
+
+              if (hasRelayPin && pzemOnline) {
+                if (isOn) {
+                  statusText = "${chV.toStringAsFixed(0)}V • ${chW.toStringAsFixed(1)}W • ${chI.toStringAsFixed(2)}A";
+                } else {
+                  statusText = "Đã tắt • 0V · 0W";
+                }
+                if (hwFault) {
+                  badgeText = "Lỗi AC";
+                  badgeColor = const Color(0xFFFB7185);
+                } else if (isOn && acPresent) {
+                  badgeText = "AC OK";
+                  badgeColor = const Color(0xFF34D399);
+                } else if (isShared) {
+                  badgeText = isReadOnly ? "Chỉ xem" : "Chia sẻ";
+                  badgeColor = isReadOnly ? const Color(0xFF818CF8) : const Color(0xFF34D399);
+                }
+              } else {
+                statusText = isOn
+                    ? (widget.lang == 'en' ? "Active" : "Đang bật")
+                    : (widget.lang == 'en' ? "Off" : "Đã tắt");
+                if (isShared) {
+                  badgeText = isReadOnly ? "Chỉ xem" : "Chia sẻ";
+                  badgeColor = isReadOnly ? const Color(0xFF818CF8) : const Color(0xFF34D399);
+                }
               }
             }
 
@@ -2809,6 +2884,105 @@ class _HomeTabState extends State<_HomeTab> {
     });
     return widgets;
   }
+
+  Widget _buildPzemLiveCard() {
+    final loadRatio = (pzemPower / 800.0).clamp(0.0, 1.0);
+    final accent = pzemPower >= 650
+        ? const Color(0xFFFB7185)
+        : (pzemPower >= 350 ? const Color(0xFFFBBF24) : const Color(0xFF34D399));
+
+    Widget metricChip(String label, String val, Color c) => Expanded(
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.06),
+              borderRadius: BorderRadius.circular(13),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.09)),
+            ),
+            child: Column(
+              children: [
+                Text(
+                  label,
+                  style: TextStyle(color: Colors.white.withValues(alpha: 0.55), fontSize: 10),
+                  maxLines: 1,
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  val,
+                  style: TextStyle(color: c, fontSize: 12.5, fontWeight: FontWeight.bold),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+        );
+
+    return LiquidGlassBox(
+      borderRadius: 22,
+      blur: 20,
+      tint: pzemOnline ? accent : Colors.white,
+      opacity: pzemOnline ? 0.14 : 0.09,
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.bolt_rounded, color: pzemOnline ? const Color(0xFFFBBF24) : Colors.white38, size: 19),
+              const SizedBox(width: 6),
+              const Expanded(
+                child: Text(
+                  "Điện năng trực tiếp • PZEM-004T",
+                  style: TextStyle(color: Colors.white, fontSize: 13.5, fontWeight: FontWeight.bold),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: (pzemOnline ? const Color(0xFF34D399) : Colors.white38).withValues(alpha: 0.22),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  pzemOnline ? "LIVE • ${pzemPower.toStringAsFixed(1)} W" : "Chờ 220V",
+                  style: TextStyle(
+                    color: pzemOnline ? const Color(0xFF6EE7B7) : Colors.white60,
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              metricChip("Điện áp", "${pzemVoltage.toStringAsFixed(1)} V", const Color(0xFF38BDF8)),
+              const SizedBox(width: 6),
+              metricChip("Dòng điện", "${pzemCurrent.toStringAsFixed(2)} A", const Color(0xFFFBBF24)),
+              const SizedBox(width: 6),
+              metricChip("Điện năng", "${pzemEnergy.toStringAsFixed(3)} kWh", const Color(0xFF34D399)),
+              const SizedBox(width: 6),
+              metricChip("Hz · PF", "${pzemFreq.toStringAsFixed(0)} · ${pzemPf.toStringAsFixed(2)}", const Color(0xFFA78BFA)),
+            ],
+          ),
+          if (pzemOnline) ...[
+            const SizedBox(height: 8),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: LinearProgressIndicator(
+                value: loadRatio > 0 ? loadRatio.clamp(0.02, 1.0) : 0.02,
+                minHeight: 4,
+                backgroundColor: Colors.white.withValues(alpha: 0.10),
+                valueColor: AlwaysStoppedAnimation<Color>(accent),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }
 
 class _AnalyticsTab extends StatefulWidget {
@@ -2829,11 +3003,63 @@ class _AnalyticsTabState extends State<_AnalyticsTab> {
   int _totalDevices = 0;
   List<Map<String, dynamic>> _weekly = [];
   List<Map<String, dynamic>> _devices = [];
+  double _pzemV = 0.0;
+  double _pzemI = 0.0;
+  double _pzemP = 0.0;
+  double _pzemE = 0.0;
+  double _pzemHz = 50.0;
+  double _pzemPf = 0.0;
+  Map<String, Map<String, dynamic>> _livePerDevice = {};
+  StreamSubscription? _wsSub;
+
+  void _applyLivePzem(Map<dynamic, dynamic> raw) {
+    _pzemV = (raw['voltage'] as num?)?.toDouble() ?? _pzemV;
+    _pzemI = (raw['current'] as num?)?.toDouble() ?? _pzemI;
+    _pzemP = (raw['power'] as num?)?.toDouble() ?? _pzemP;
+    _pzemE = (raw['energy'] as num?)?.toDouble() ?? _pzemE;
+    _pzemHz = (raw['frequency'] as num?)?.toDouble() ?? _pzemHz;
+    _pzemPf = (raw['pf'] as num?)?.toDouble() ?? _pzemPf;
+    final perDev = raw['per_device'];
+    if (perDev is Map) {
+      final map = <String, Map<String, dynamic>>{};
+      perDev.forEach((k, v) {
+        if (v is Map) map[k.toString()] = Map<String, dynamic>.from(v);
+      });
+      if (map.isNotEmpty) _livePerDevice = map;
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     _loadSummary();
+    _wsSub = WebSocketService().stream.listen((payload) {
+      if (!mounted) return;
+      final event = payload['event'] ?? payload['type'] ?? '';
+      final data = payload['data'] ?? payload;
+      if (event == 'power' && data is Map) {
+        setState(() => _applyLivePzem(data));
+      } else if (event == 'device_update' && data is Map) {
+        final did = data['device_id']?.toString();
+        if (did != null) {
+          final idx = _devices.indexWhere((d) => d['device_id'] == did);
+          if (idx != -1) {
+            setState(() {
+              _devices[idx]['status'] = data['status'] as bool? ?? _devices[idx]['status'];
+              if (data.containsKey('ac_present')) _devices[idx]['ac_present'] = data['ac_present'];
+              if (data.containsKey('hw_fault')) _devices[idx]['hw_fault'] = data['hw_fault'];
+              _activeDevices = _devices.where((d) => d['status'] == true).length;
+            });
+          }
+        }
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _wsSub?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadSummary() async {
@@ -2851,6 +3077,8 @@ class _AnalyticsTabState extends State<_AnalyticsTab> {
         _devices = (data['devices'] as List<dynamic>? ?? [])
             .map((e) => Map<String, dynamic>.from(e as Map))
             .toList();
+        final pzem = data['pzem'];
+        if (pzem is Map) _applyLivePzem(pzem);
         _loading = false;
       });
     } else {
@@ -2904,6 +3132,95 @@ class _AnalyticsTabState extends State<_AnalyticsTab> {
                 child: const Icon(Icons.refresh_rounded, color: Colors.white70, size: 18),
               ),
             ],
+          ),
+          const SizedBox(height: 16),
+          // 1. Thẻ đo điện năng REALTIME PZEM-004T-100A-V3 (6 thông số)
+          LiquidGlassBox(
+            borderRadius: 26,
+            tint: _pzemP >= 650 ? const Color(0xFFFB7185) : const Color(0xFF34D399),
+            opacity: 0.18,
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.electric_meter_rounded, color: Color(0xFFFBBF24), size: 22),
+                        const SizedBox(width: 8),
+                        const Text(
+                          "PZEM-004T Realtime",
+                          style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
+                      ],
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: (_pzemV > 10 ? const Color(0xFF34D399) : Colors.white38).withValues(alpha: 0.22),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        _pzemV > 10 ? "LIVE • 2s" : "Chưa có 220V",
+                        style: TextStyle(
+                          color: _pzemV > 10 ? const Color(0xFF6EE7B7) : Colors.white60,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    _pzemMetricTile("Công suất", "${_pzemP.toStringAsFixed(1)} W", const Color(0xFFFBBF24)),
+                    const SizedBox(width: 8),
+                    _pzemMetricTile("Điện áp", "${_pzemV.toStringAsFixed(1)} V", const Color(0xFF38BDF8)),
+                    const SizedBox(width: 8),
+                    _pzemMetricTile("Dòng điện", "${_pzemI.toStringAsFixed(2)} A", const Color(0xFFFB923C)),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    _pzemMetricTile("Điện năng", "${_pzemE.toStringAsFixed(3)} kWh", const Color(0xFF34D399)),
+                    const SizedBox(width: 8),
+                    _pzemMetricTile("Tần số", "${_pzemHz.toStringAsFixed(1)} Hz", const Color(0xFFA78BFA)),
+                    const SizedBox(width: 8),
+                    _pzemMetricTile("Hệ số PF", _pzemPf.toStringAsFixed(2), const Color(0xFF7DD3FC)),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      "Ngưỡng bảo vệ quá tải mạch LINHV3",
+                      style: TextStyle(color: Colors.white.withValues(alpha: 0.65), fontSize: 11.5),
+                    ),
+                    Text(
+                      "${_pzemP.toStringAsFixed(1)} / 800 W",
+                      style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.bold),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: LinearProgressIndicator(
+                    value: (_pzemP / 800.0).clamp(0.015, 1.0),
+                    minHeight: 6,
+                    backgroundColor: Colors.white.withValues(alpha: 0.12),
+                    valueColor: AlwaysStoppedAnimation<Color>(
+                      _pzemP >= 650 ? const Color(0xFFFB7185) : const Color(0xFF34D399),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 16),
           LiquidGlassBox(
@@ -3062,69 +3379,126 @@ class _AnalyticsTabState extends State<_AnalyticsTab> {
             )
           else
             ..._devices.map((item) {
+              final did = item['device_id']?.toString() ?? '';
               final type = item['type']?.toString().toLowerCase() ?? 'unknown';
               final color = _colorForType(type);
               final icon = _iconForType(type);
               final kwh = (item['kwh'] as num?)?.toDouble() ?? 0.0;
               final events = (item['events'] as num?)?.toInt() ?? 0;
               final ratio = ((item['ratio'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0);
+              final isOn = item['status'] == true;
+              final gpioPin = (item['gpio_pin'] as num?)?.toInt();
+              final relayTag = switch (gpioPin) {
+                12 => 'Relay 1 • GPIO 12',
+                8 => 'Relay 2 • GPIO 8',
+                7 => 'Relay 3 • GPIO 7',
+                16 => 'Mở rộng • GPIO 16',
+                _ => item['room']?.toString() ?? '',
+              };
+              final liveCh = _livePerDevice[did];
+              final liveV = (liveCh?['voltage'] as num?)?.toDouble() ??
+                  (item['live_voltage'] as num?)?.toDouble() ??
+                  (isOn && _pzemV > 10 ? _pzemV : 0.0);
+              final liveW = (liveCh?['power'] as num?)?.toDouble() ??
+                  (item['live_power'] as num?)?.toDouble() ??
+                  0.0;
+              final liveI = (liveCh?['current'] as num?)?.toDouble() ??
+                  (item['live_current'] as num?)?.toDouble() ??
+                  0.0;
+              final acOk = liveCh?['ac_present'] == true || item['ac_present'] == true;
+              final hwFault = liveCh?['hw_fault'] == true || item['hw_fault'] == true;
 
               return Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: LiquidGlassBox(
                   borderRadius: 20,
-                  opacity: 0.11,
+                  tint: hwFault ? const Color(0xFFFB7185) : (isOn ? color : Colors.white),
+                  opacity: isOn ? 0.16 : 0.10,
                   padding: const EdgeInsets.all(14),
-                  child: Row(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: color.withValues(alpha: 0.20),
-                          borderRadius: BorderRadius.circular(13),
-                        ),
-                        child: Icon(icon, color: color, size: 20),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: color.withValues(alpha: 0.20),
+                              borderRadius: BorderRadius.circular(13),
+                            ),
+                            child: Icon(icon, color: color, size: 20),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Flexible(
-                                  child: Text(
-                                    item['name']?.toString() ?? '',
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: 14,
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        item['name']?.toString() ?? '',
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 14.5,
+                                        ),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
                                     ),
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+                                      decoration: BoxDecoration(
+                                        color: (hwFault
+                                                ? const Color(0xFFFB7185)
+                                                : (isOn ? const Color(0xFF34D399) : Colors.white38))
+                                            .withValues(alpha: 0.22),
+                                        borderRadius: BorderRadius.circular(9),
+                                      ),
+                                      child: Text(
+                                        hwFault
+                                            ? "Lỗi AC"
+                                            : (isOn ? (acOk ? "BẬT • AC OK" : "ĐANG BẬT") : "ĐÃ TẮT"),
+                                        style: TextStyle(
+                                          color: hwFault
+                                              ? const Color(0xFFFDA4AF)
+                                              : (isOn ? const Color(0xFF6EE7B7) : Colors.white60),
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
+                                const SizedBox(height: 2),
                                 Text(
-                                  "${kwh.toStringAsFixed(2)} kWh • $events lượt",
-                                  style: TextStyle(
-                                    color: color,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 12,
-                                  ),
+                                  "$relayTag • ${kwh.toStringAsFixed(3)} kWh • $events lượt",
+                                  style: TextStyle(color: Colors.white.withValues(alpha: 0.58), fontSize: 11.5),
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 8),
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(6),
-                              child: LinearProgressIndicator(
-                                value: ratio,
-                                minHeight: 6,
-                                backgroundColor: Colors.white.withValues(alpha: 0.10),
-                                valueColor: AlwaysStoppedAnimation<Color>(color),
-                              ),
-                            ),
-                          ],
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          _pzemMetricTile("Điện áp", "${liveV.toStringAsFixed(1)} V", const Color(0xFF38BDF8)),
+                          const SizedBox(width: 6),
+                          _pzemMetricTile("Công suất", "${liveW.toStringAsFixed(1)} W", const Color(0xFFFBBF24)),
+                          const SizedBox(width: 6),
+                          _pzemMetricTile("Dòng điện", "${liveI.toStringAsFixed(2)} A", const Color(0xFF34D399)),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: LinearProgressIndicator(
+                          value: ratio,
+                          minHeight: 5,
+                          backgroundColor: Colors.white.withValues(alpha: 0.10),
+                          valueColor: AlwaysStoppedAnimation<Color>(color),
                         ),
                       ),
                     ],
@@ -3133,6 +3507,35 @@ class _AnalyticsTabState extends State<_AnalyticsTab> {
               );
             }),
         ],
+      ),
+    );
+  }
+
+  Widget _pzemMetricTile(String label, String value, Color tint) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 6),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.06),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.09)),
+        ),
+        child: Column(
+          children: [
+            Text(
+              label,
+              style: TextStyle(color: Colors.white.withValues(alpha: 0.56), fontSize: 10),
+              maxLines: 1,
+            ),
+            const SizedBox(height: 2),
+            Text(
+              value,
+              style: TextStyle(color: tint, fontWeight: FontWeight.bold, fontSize: 12.5),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
       ),
     );
   }

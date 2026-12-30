@@ -14,6 +14,8 @@ class MQTTService:
         self.connected = False
         self.loop = None  # Giữ luồng chính
         self.last_ai_alert_time = 0.0 # Lưu thời điểm cảnh báo AI cuối cùng
+        self.idle_power_w = 1.3  # Công suất nền của bản thân bo mạch LINHV3 khi tắt cả 3 relay
+        self.latest_power_snapshot = None  # Snapshot PZEM + phân bổ từng relay mới nhất
 
     async def start(self):
         print(f"Connecting to MQTT Broker at {settings.MQTT_BROKER_URL}:{settings.MQTT_BROKER_PORT}...")
@@ -202,28 +204,118 @@ Trả về ĐÚNG 1 JSON, KHÔNG markdown: {{"fan_action": true, "message": "Câ
                 data = json.loads(payload)
                 power_doc = {
                     "node_id": data.get("node_id", "linhv3_node1"),
-                    "voltage": float(data.get("voltage", 0.0)),
-                    "current": float(data.get("current", 0.0)),
-                    "power": float(data.get("power", 0.0)),
-                    "energy": float(data.get("energy", 0.0)),
-                    "frequency": float(data.get("frequency", 50.0)),
-                    "pf": float(data.get("pf", 0.0)),
+                    "voltage": round(float(data.get("voltage", 0.0)), 1),
+                    "current": round(float(data.get("current", 0.0)), 3),
+                    "power": round(float(data.get("power", 0.0)), 1),
+                    "energy": round(float(data.get("energy", 0.0)), 3),
+                    "frequency": round(float(data.get("frequency", 50.0)), 1),
+                    "pf": round(float(data.get("pf", 0.0)), 2),
                     "timestamp": datetime.utcnow(),
                 }
 
                 async def save_and_broadcast_power():
+                    per_device = {}
+                    relay_pins = set(settings.ESP32_RELAY_PIN_MAP.values())
+                    default_watts = {
+                        "ac": 900.0,
+                        "fan": 50.0,
+                        "light": 15.0,
+                        "led": 15.0,
+                        "door": 8.0,
+                        "unknown": 20.0,
+                    }
+
                     if db.db is not None:
                         await db.db["power_metrics"].insert_one(power_doc)
-                    from app.services.websocket_manager import ws_manager
-                    await ws_manager.broadcast({
+
+                        # Tính điện áp & công suất cho từng kênh Relay từ PZEM tổng + AC_SENSE
+                        all_devs = await db.db["devices"].find({}, {"_id": 0}).to_list(200)
+                        relay_devs = [d for d in all_devs if d.get("gpio_pin") in relay_pins]
+
+                        # Gom theo chân GPIO (mỗi chân chỉ tính 1 tải vật lý)
+                        active_by_pin = {}
+                        for d in relay_devs:
+                            pin = d.get("gpio_pin")
+                            is_active = bool(d.get("status", False)) or bool(d.get("ac_present", False))
+                            if is_active:
+                                active_by_pin[pin] = d
+
+                        total_p = power_doc["power"]
+                        v_line = power_doc["voltage"]
+                        pf_val = power_doc["pf"] if power_doc["pf"] >= 0.3 else 1.0
+
+                        # Học công suất nền (idle) khi tất cả 3 relay đều tắt
+                        if len(active_by_pin) == 0:
+                            if 0.0 <= total_p <= 12.0:
+                                self.idle_power_w = round(0.7 * self.idle_power_w + 0.3 * total_p, 2)
+                            net_p = 0.0
+                        else:
+                            net_p = max(0.0, total_p - self.idle_power_w)
+
+                        # Nếu chỉ có đúng 1 kênh đang bật -> đo trực tiếp công suất thực (Delta PZEM) & lưu vào DB
+                        if len(active_by_pin) == 1:
+                            only_pin, only_dev = next(iter(active_by_pin.items()))
+                            measured_w = round(net_p, 1)
+                            await db.db["devices"].update_many(
+                                {"gpio_pin": only_pin},
+                                {"$set": {"measured_watts": measured_w}},
+                            )
+                            pin_power_map = {only_pin: measured_w}
+                        elif len(active_by_pin) > 1:
+                            # Nhiều kênh cùng bật -> phân bổ công suất thực theo tỉ lệ measured_watts đã học
+                            weights = {}
+                            for pin, dev in active_by_pin.items():
+                                mw = dev.get("measured_watts")
+                                if isinstance(mw, (int, float)) and mw > 0.2:
+                                    weights[pin] = float(mw)
+                                else:
+                                    weights[pin] = default_watts.get(str(dev.get("type", "unknown")).lower(), 20.0)
+                            w_sum = sum(weights.values()) or 1.0
+                            pin_power_map = {
+                                pin: round(net_p * (w / w_sum), 1)
+                                for pin, w in weights.items()
+                            }
+                        else:
+                            pin_power_map = {}
+
+                        for d in all_devs:
+                            did = d.get("device_id")
+                            pin = d.get("gpio_pin")
+                            is_on = bool(d.get("status", False))
+                            ac_ok = d.get("ac_present")
+                            hw_fault = bool(d.get("hw_fault", False))
+                            if pin in relay_pins:
+                                ch_on = is_on or bool(ac_ok)
+                                ch_v = v_line if ch_on else 0.0
+                                ch_w = pin_power_map.get(pin, 0.0) if ch_on else 0.0
+                                ch_i = round(ch_w / max(ch_v * pf_val, 1.0), 3) if (ch_on and ch_v > 10.0) else 0.0
+                                per_device[did] = {
+                                    "gpio_pin": pin,
+                                    "voltage": ch_v,
+                                    "power": ch_w,
+                                    "current": ch_i,
+                                    "ac_present": bool(ac_ok) if ac_ok is not None else is_on,
+                                    "hw_fault": hw_fault,
+                                    "measured_watts": d.get("measured_watts"),
+                                }
+
+                    snapshot = {
                         "type": "power",
+                        "node_id": power_doc["node_id"],
                         "voltage": power_doc["voltage"],
                         "current": power_doc["current"],
                         "power": power_doc["power"],
                         "energy": power_doc["energy"],
                         "frequency": power_doc["frequency"],
                         "pf": power_doc["pf"],
-                    })
+                        "idle_power": round(self.idle_power_w, 1),
+                        "per_device": per_device,
+                        "timestamp": power_doc["timestamp"].isoformat() + "Z",
+                    }
+                    self.latest_power_snapshot = snapshot
+
+                    from app.services.websocket_manager import ws_manager
+                    await ws_manager.broadcast(snapshot)
 
                 if self.loop is not None and self.loop.is_running():
                     asyncio.run_coroutine_threadsafe(save_and_broadcast_power(), self.loop)

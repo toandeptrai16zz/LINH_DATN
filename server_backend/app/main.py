@@ -105,13 +105,17 @@ async def websocket_endpoint(websocket: WebSocket):
             devices = await get_accessible_devices_for_user(user_email)
 
             sensor = await db.db["sensors"].find_one({}, {"_id": 0}, sort=[("timestamp", -1)])
+            power_snap = mqtt.latest_power_snapshot or await db.db["power_metrics"].find_one(
+                {}, {"_id": 0}, sort=[("timestamp", -1)]
+            )
             await websocket.send_text(json.dumps({
                 "type": "init",
                 "devices": devices,
                 "sensor": {
                     "temperature": sensor.get("temperature", 0.0) if sensor else 0.0,
                     "humidity": sensor.get("humidity", 0.0) if sensor else 0.0
-                }
+                },
+                "power": power_snap or {},
             }, ensure_ascii=False, default=str))
 
         while True:

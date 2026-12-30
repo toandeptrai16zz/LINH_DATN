@@ -622,6 +622,23 @@ class ApiService {
     return false;
   }
 
+  static Future<Map<String, dynamic>?> getLatestPower() async {
+    try {
+      final response = await http
+          .get(
+            Uri.parse('${Constants.baseUrl}/sensors/power/latest'),
+            headers: await _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 12));
+      if (response.statusCode == 200) {
+        return jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      print("❌ Lỗi lấy điện năng PZEM: $e");
+    }
+    return null;
+  }
+
   static Future<Map<String, dynamic>?> getSensorData() async {
     try {
       final response = await http

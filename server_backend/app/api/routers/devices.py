@@ -1082,8 +1082,16 @@ async def get_analytics_summary(
     total_kwh = 0.0
     total_events = len(logs)
 
+    live_snap = mqtt.latest_power_snapshot or {}
+    live_per_dev = live_snap.get("per_device") if isinstance(live_snap, dict) else {}
+
     for did, dev in dev_map.items():
-        watts = POWER_WATTS_BY_TYPE.get(str(dev.get("type", "unknown")).lower(), 25.0)
+        measured_w = dev.get("measured_watts")
+        watts = (
+            float(measured_w)
+            if isinstance(measured_w, (int, float)) and measured_w > 0
+            else POWER_WATTS_BY_TYPE.get(str(dev.get("type", "unknown")).lower(), 25.0)
+        )
         dev_logs = logs_by_dev.get(did, [])
         dev_kwh = 0.0
         on_start: Optional[datetime] = None
@@ -1123,15 +1131,23 @@ async def get_analytics_summary(
                 day_buckets[day_index_by_date[today_key]]["kwh"] += kwh
 
         total_kwh += dev_kwh
+        live_ch = live_per_dev.get(did, {}) if isinstance(live_per_dev, dict) else {}
         device_stats.append({
             "device_id": did,
             "name": dev.get("name", did),
             "type": dev.get("type", "unknown"),
             "room": dev.get("room", ""),
+            "gpio_pin": dev.get("gpio_pin"),
+            "pin_label": dev.get("pin_label"),
             "status": bool(dev.get("status", False)),
-            "kwh": round(dev_kwh, 2),
+            "ac_present": bool(live_ch.get("ac_present", dev.get("ac_present", dev.get("status", False)))),
+            "hw_fault": bool(live_ch.get("hw_fault", dev.get("hw_fault", False))),
+            "live_voltage": float(live_ch.get("voltage", 0.0)),
+            "live_power": float(live_ch.get("power", 0.0)),
+            "live_current": float(live_ch.get("current", 0.0)),
+            "kwh": round(dev_kwh, 3),
             "events": len(dev_logs),
-            "watts": watts,
+            "watts": round(watts, 1),
         })
 
     device_stats.sort(key=lambda x: (x["kwh"], x["events"]), reverse=True)
@@ -1144,6 +1160,19 @@ async def get_analytics_summary(
         b["kwh"] = round(b["kwh"], 2)
         b["ratio"] = round(min(1.0, b["kwh"] / max_day_kwh) if b["kwh"] > 0 else 0.06, 2)
 
+    latest_power_db = await db.db["power_metrics"].find_one({}, {"_id": 0}, sort=[("timestamp", -1)])
+    pzem_live = live_snap if live_snap else (latest_power_db or {
+        "node_id": "linhv3_node1",
+        "voltage": 0.0,
+        "current": 0.0,
+        "power": 0.0,
+        "energy": 0.0,
+        "frequency": 50.0,
+        "pf": 0.0,
+        "idle_power": round(mqtt.idle_power_w, 1),
+        "per_device": {},
+    })
+
     return {
         "total_kwh": round(total_kwh, 2),
         "total_events": total_events,
@@ -1151,6 +1180,7 @@ async def get_analytics_summary(
         "total_devices": len(devices),
         "weekly": day_buckets,
         "devices": device_stats,
+        "pzem": pzem_live,
     }
 
 
@@ -1325,9 +1355,11 @@ async def get_latest_sensors():
 
 @router.get("/sensors/power/latest")
 async def get_latest_power():
+    if mqtt.latest_power_snapshot:
+        return mqtt.latest_power_snapshot
     latest = await db.db["power_metrics"].find_one({}, {"_id": 0}, sort=[("timestamp", -1)])
     if latest:
-        return latest
+        return {**latest, "idle_power": round(mqtt.idle_power_w, 1), "per_device": {}}
     return {
         "node_id": "linhv3_node1",
         "voltage": 0.0,
@@ -1336,5 +1368,7 @@ async def get_latest_power():
         "energy": 0.0,
         "frequency": 50.0,
         "pf": 0.0,
+        "idle_power": round(mqtt.idle_power_w, 1),
+        "per_device": {},
         "timestamp": datetime.utcnow(),
     }
