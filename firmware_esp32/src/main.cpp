@@ -566,7 +566,7 @@ void setup() {
     pinMode(BTN_PINS[i], INPUT);       // Đã có trở kéo lên ngoài R45/R46/R47 10kΩ -> 3.3V
     channels[i].acPresent = readAcSense(i);
   }
-  pinMode(PIN_PIR_IN, INPUT);
+  pinMode(PIN_PIR_IN, INPUT_PULLDOWN);
 
   Serial.begin(115200);
   delay(250);
