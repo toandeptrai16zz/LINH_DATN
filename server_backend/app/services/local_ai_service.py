@@ -325,6 +325,24 @@ class LocalSmartHomeAI:
             )
         ):
             return "query_weather"
+        if any(
+            k in norm
+            for k in (
+                "cong suat",
+                "dien nang",
+                "bao nhieu dien",
+                "ton dien",
+                "may oat",
+                "bao nhieu oat",
+                "bao nhieu w",
+                "pzem",
+                "so dien",
+                "dien ap",
+                "dong dien",
+                "tien dien",
+            )
+        ):
+            return "query_power"
         if any(k in norm for k in ("nhiet do", "do am", "bao nhieu do", "temperature", "humidity")):
             return "query_sensor"
         if any(
@@ -461,6 +479,7 @@ class LocalSmartHomeAI:
         all_devices: list[dict[str, Any]],
         sensor: dict[str, Any] | None,
         *,
+        power: dict[str, Any] | None = None,
         assistant_name: str = "Nova",
         session_id: str = "default",
         time_ctx: dict[str, Any] | None = None,
@@ -480,28 +499,34 @@ class LocalSmartHomeAI:
                     f"Loại: {d.get('type', '')}, Trạng thái: {'Đang bật' if d.get('status') else 'Đang tắt'}{extra}"
                 )
             sensor_str = (
-                f"Nhiệt độ trong nhà {sensor.get('temperature', '--')} độ C, độ ẩm {sensor.get('humidity', '--')} phần trăm"
+                f"Nhiệt độ trong nhà {sensor.get('temperature', '--')} độ, độ ẩm {sensor.get('humidity', '--')} phần trăm"
                 if sensor
                 else "Chưa có dữ liệu cảm biến trong nhà"
+            )
+            power_str = (
+                f"Điện năng PZEM: {power.get('voltage', 0)}V, {power.get('current', 0)}A, công suất {power.get('power', 0)}W, tổng {power.get('energy', 0)} kWh"
+                if power
+                else "Chưa có dữ liệu đo điện PZEM"
             )
             time_str = time_ctx["summary"] if time_ctx else ""
             weather_str = (
                 weather_ctx["summary"] if weather_ctx else "Chưa cập nhật thời tiết ngoài trời"
             )
             prompt = (
-                f"Bạn là {assistant_name}, trợ lý nhà thông minh nói tiếng Việt tự nhiên, nhanh nhạy, thân thiện như bạn thân.\n"
-                f"Hiện tại (giờ Việt Nam): {time_str}.\n"
+                f"Bạn là {assistant_name}, trợ lý nhà thông minh nói chuyện cực kỳ tự nhiên, gần gũi và tinh tế như một người bạn Việt Nam ngoài đời thật.\n"
+                f"Hiện tại (giờ VN): {time_str}.\n"
                 f"Ngoài trời: {weather_str}\n"
-                f"Trong nhà: {sensor_str}.\n"
-                "Danh sách thiết bị THỰC TẾ trong nhà:\n"
+                f"Trong nhà: {sensor_str}. {power_str}.\n"
+                "Thiết bị thực tế trong nhà:\n"
                 + ("\n".join(dev_lines) if dev_lines else "(Chưa có thiết bị nào)")
                 + "\n\nQUY TẮC BẮT BUỘC:\n"
-                "1. KỶ LUẬT THÉP: Chỉ điền ID thiết bị CÓ THẬT trong danh sách trên. Nếu người dùng đòi bật thiết bị không có trong danh sách thì để device_id: [], action: null và trả lời khéo léo.\n"
-                "2. Đầu vào từ nhận diện giọng nói nên có thể sai dấu/nhầm âm, hãy tự hiểu theo ngữ cảnh, không bắt lỗi chính tả.\n"
-                f"3. Trả lời tiếng Việt ngắn gọn (1-2 câu), tự nhiên, xưng 'mình'-'bạn', KHÔNG tự gọi tên '{assistant_name}', KHÔNG dùng emoji.\n"
-                "4. Nếu người dùng tán gẫu/hỏi giờ/hỏi thời tiết/hỏi nhiệt độ thì để device_id: [], action: null.\n"
-                "5. Nếu chỉnh điều hòa (AC), có thể điền thêm temperature (số nguyên 16-30), ac_mode ('cool'|'dry'|'fan'|'heat'|'auto'), fan_speed ('auto'|'low'|'medium'|'high').\n"
-                '6. TRẢ VỀ DUY NHẤT 1 JSON HỢP LỆ (không markdown): {"device_id": [], "action": null, "temperature": null, "ac_mode": null, "fan_speed": null, "reply": "..."}'
+                "1. Chỉ dùng ID thiết bị CÓ THẬT trong danh sách trên. Nếu không có thiết bị phù hợp thì để device_id: [], action: null và trả lời khéo léo.\n"
+                "2. Đầu vào là giọng nói STT nên có thể sai dấu/nhầm âm, hãy tự hiểu đúng ngữ cảnh, không bắt bẻ chính tả.\n"
+                f"3. Trả lời bằng tiếng Việt tự nhiên như đang nói chuyện trực tiếp: ngắn gọn 1-2 câu (tối đa ~30 từ), xưng 'mình'-'bạn', KHÔNG tự nhắc tên '{assistant_name}', KHÔNG dùng emoji hay lời lẽ sến sẩm kiểu robot.\n"
+                "4. Nếu người dùng nêu cảm giác ('nóng quá', 'tối quá', 'đi ngủ thôi', 'ra ngoài đây') thì chủ động suy luận và điều khiển thiết bị phù hợp một cách thông minh.\n"
+                "5. Nếu chỉ hỏi kiến thức, tán gẫu, hỏi giờ/thời tiết/nhiệt độ/điện năng thì để device_id: [], action: null và trả lời súc tích, chuẩn xác.\n"
+                "6. Nếu chỉnh điều hòa (AC), có thể điền temperature (16-30), ac_mode ('cool'|'dry'|'fan'|'heat'|'auto'), fan_speed ('auto'|'low'|'medium'|'high').\n"
+                '7. TRẢ VỀ DUY NHẤT 1 JSON HỢP LỆ (không markdown): {"device_id": [], "action": null, "temperature": null, "ac_mode": null, "fan_speed": null, "reply": "..."}'
             )
 
             history = await self._load_history(session_id)
@@ -524,8 +549,8 @@ class LocalSmartHomeAI:
             response = await groq_client.chat.completions.create(
                 model=model_name,
                 messages=messages,
-                temperature=0.3,
-                max_tokens=260,
+                temperature=0.35,
+                max_tokens=180,
                 response_format={"type": "json_object"},
             )
             content = (response.choices[0].message.content or "").replace("```json", "").replace("```", "").strip()
@@ -632,6 +657,7 @@ class LocalSmartHomeAI:
         all_devices: list[dict[str, Any]],
         sensor: dict[str, Any] | None = None,
         *,
+        power: dict[str, Any] | None = None,
         assistant_name: str = "Nova",
         session_id: str = "default",
     ) -> dict[str, Any]:
@@ -660,15 +686,15 @@ class LocalSmartHomeAI:
                 names = ", ".join(d.get("name", d["device_id"]) for d in matched)
                 reply = (
                     random.choice([
-                        f"Mình bật {names} lên rồi nhé.",
-                        f"Okê, {names} đã bật sẵn sàng rồi nè.",
-                        f"Đã bật {names} cho bạn rồi nha.",
+                        f"Dạ, mình bật {names} rồi nhé.",
+                        f"Rồi nha, {names} đã bật lên rồi.",
+                        f"Mình bật {names} cho bạn rồi đó.",
                     ])
                     if action
                     else random.choice([
-                        f"Mình tắt {names} rồi nhé.",
-                        f"Okê, đã tắt {names} giúp bạn rồi nha.",
-                        f"Xong rồi, {names} đã tắt hoàn toàn nè.",
+                        f"Dạ, mình tắt {names} rồi nhé.",
+                        f"Rồi nha, {names} đã tắt rồi.",
+                        f"Mình tắt {names} giúp bạn rồi đó.",
                     ])
                 )
                 await self._push_history(session_id, corrected_msg, reply)
@@ -682,18 +708,59 @@ class LocalSmartHomeAI:
 
         # 1c. Hỏi giờ trực tiếp
         if word_count <= 9 and intent == "query_time":
-            reply = f"Bây giờ là {time_ctx['time']} {time_ctx['period']}, hôm nay là {time_ctx['weekday']} ngày {time_ctx['date']} nha."
+            reply = f"Bây giờ là {time_ctx['time']} {time_ctx['period']}, hôm nay {time_ctx['weekday']} ngày {time_ctx['date']} nhé."
             await self._push_history(session_id, corrected_msg, reply)
             return {"device_id": [], "action": None, "reply": reply, "engine": "fast_nlu", "intent": intent}
 
-        # Chỉ tải thời tiết ngoài trời (đã cache 15 phút) khi cần cho tầng LLM hoặc hỏi thời tiết
-        weather_ctx = await get_outdoor_weather()
+        # 1d. Hỏi nhiệt độ / độ ẩm trong nhà (<20ms)
+        if word_count <= 10 and intent == "query_sensor" and "ngoai troi" not in norm:
+            if sensor:
+                temp = sensor.get("temperature", "--")
+                hum = sensor.get("humidity", "--")
+                note = "hơi nóng, bạn có muốn mình bật quạt không?" if isinstance(temp, (int, float)) and temp >= 30 else "khá dễ chịu."
+                reply = f"Trong nhà đang là {temp} độ, độ ẩm {hum} phần trăm, {note}"
+            else:
+                reply = "Hiện chưa thấy dữ liệu mới từ cảm biến trong nhà, bạn kiểm tra lại mạch nhé."
+            await self._push_history(session_id, corrected_msg, reply)
+            return {"device_id": [], "action": None, "reply": reply, "engine": "fast_nlu", "intent": intent}
 
-        # Tầng 2 — LLM thông minh: ưu tiên Groq Cloud (~0.4s, 70B miễn phí) -> fallback Ollama local nếu bật
+        # 1e. Hỏi điện năng PZEM-004T (<20ms)
+        if word_count <= 12 and intent == "query_power":
+            if power:
+                p_w = power.get("power", 0)
+                v_v = power.get("voltage", 0)
+                e_kwh = power.get("energy", 0)
+                reply = f"Nhà mình đang dùng khoảng {p_w} oát ở điện áp {v_v} vôn, tổng tiêu thụ là {e_kwh} ki lô oát giờ nhé."
+            else:
+                reply = "Mạch chưa gửi số liệu đo điện PZEM lên, bạn kiểm tra nguồn 220 vôn giúp mình nhé."
+            await self._push_history(session_id, corrected_msg, reply)
+            return {"device_id": [], "action": None, "reply": reply, "engine": "fast_nlu", "intent": intent}
+
+        # 1f. Hỏi thiết bị nào đang bật/tắt (<20ms)
+        if word_count <= 10 and intent == "query_status":
+            if not all_devices:
+                reply = "Nhà mình hiện chưa có thiết bị nào được thêm hết."
+            else:
+                on_devs = [d.get("name", d.get("device_id")) for d in all_devices if d.get("status")]
+                if on_devs:
+                    reply = f"Hiện đang bật {', '.join(on_devs)} nhé."
+                else:
+                    reply = f"Cả {len(all_devices)} thiết bị trong nhà đều đang tắt hết rồi nhé."
+            await self._push_history(session_id, corrected_msg, reply)
+            return {"device_id": [], "action": None, "reply": reply, "engine": "fast_nlu", "intent": intent}
+
+        # Chỉ tải thời tiết ngoài trời khi câu hỏi có liên quan (tránh chờ HTTP Open-Meteo vô ích)
+        needs_weather = intent in ("query_weather", "comfort_hot", "comfort_cold") or any(
+            k in norm for k in ("thoi tiet", "ngoai troi", "mua", "nang", "ao khoac", "ra ngoai", "gio", "may")
+        )
+        weather_ctx = await get_outdoor_weather() if needs_weather else None
+
+        # Tầng 2 — LLM thông minh: ưu tiên Groq Cloud (~0.5s) -> fallback Ollama local nếu bật
         llm_res = await self._try_groq(
             corrected_msg,
             all_devices,
             sensor,
+            power=power,
             assistant_name=assistant_name,
             session_id=session_id,
             time_ctx=time_ctx,
@@ -813,11 +880,11 @@ class LocalSmartHomeAI:
         # --- Chào hỏi / trò chuyện ---
         if intent == "greeting":
             if any(k in norm for k in ("cam on", "thank")):
-                reply = "Không có chi nè, cần bật tắt gì cứ gọi 'Nhà' một tiếng nha!"
+                reply = "Không có gì đâu, cần bật tắt gì cứ gọi mình nhé."
             elif any(k in norm for k in ("la ai", "lam duoc gi")):
-                reply = "Mình là Nhà — trợ lý AI chạy local 100% không cần API! Bạn cứ bảo 'bật đèn phòng khách', 'tắt hết đèn', 'nóng quá' hay 'nhiệt độ bao nhiêu' là mình xử lý liền."
+                reply = "Mình là trợ lý nhà thông minh của bạn. Bạn cứ bảo bật tắt đèn quạt, hỏi nhiệt độ hay điện năng là mình làm liền."
             else:
-                reply = "Hế lô bạn yêu! Hôm nay muốn mình bật đèn, mở quạt hay kiểm tra nhiệt độ phòng nào nè?"
+                reply = "Chào bạn, bạn cần mình bật tắt thiết bị hay kiểm tra gì trong nhà không?"
             return {
                 "device_id": [],
                 "action": None,
@@ -886,12 +953,11 @@ class LocalSmartHomeAI:
 
             ids = [d["device_id"] for d in matched]
             names = ", ".join(d.get("name", d["device_id"]) for d in matched)
-            verb = "BẬT" if action else "TẮT"
+            verb = "bật" if action else "tắt"
             closings = [
-                "xong xuôi luôn nè!",
-                "oke la nha!",
-                "đỉnh nóc kịch trần luôn!",
-                "rồi nha bạn yêu!",
+                "rồi nhé.",
+                "cho bạn rồi đó.",
+                "xong rồi nha.",
             ]
             return {
                 "device_id": ids,

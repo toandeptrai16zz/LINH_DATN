@@ -624,7 +624,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         localeId: _targetLocaleId,
         onDevice: false,
         listenMode: stt.ListenMode.dictation,
-        pauseFor: Duration(seconds: isFollowUp ? 3 : 4),
+        pauseFor: Duration(milliseconds: isFollowUp ? 1400 : 1800),
         listenFor: const Duration(seconds: 25),
         partialResults: true,
         cancelOnError: true,

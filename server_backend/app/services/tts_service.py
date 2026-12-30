@@ -11,6 +11,7 @@ import io
 import os
 import re
 import socket
+import time
 from collections import OrderedDict
 from pathlib import Path
 from typing import Tuple
@@ -31,15 +32,29 @@ aiohttp.TCPConnector.__init__ = _ipv4_tcp_init
 PIPER_BIN = Path.home() / ".local" / "piper" / "piper" / "piper"
 PIPER_MODEL = Path.home() / ".local" / "piper" / "models" / "vi_VN-vais1000-medium.onnx"
 
-_CACHE_MAX = 128
+_CACHE_MAX = 256
 _AUDIO_CACHE: OrderedDict[tuple[str, str], Tuple[bytes, str]] = OrderedDict()
 _INFLIGHT: dict[tuple[str, str], asyncio.Task] = {}
+
+# Circuit-breaker cho Microsoft Edge TTS:
+# Nếu IP datacenter (vd: Render) bị Microsoft chặn/timeout 2 lần liên tiếp -> bỏ qua Edge trong 15 phút
+# để trả gTTS trong ~0.3s thay vì đứng chờ timeout 1.6s mỗi câu.
+_EDGE_FAIL_COUNT = 0
+_EDGE_DISABLED_UNTIL = 0.0
+_EDGE_COOLDOWN_SEC = 900.0
 
 
 def _clean_text_for_speech(text: str) -> str:
     cleaned = re.sub(r"[*_`#~|\[\]]", " ", text)
     cleaned = "".join(ch for ch in cleaned if ord(ch) <= 0x2FFF or ch in "°℃%")
-    cleaned = cleaned.replace("°C", " độ C").replace("℃", " độ C").replace("%", " phần trăm")
+    # Đọc giờ & đơn vị đo lường tự nhiên như người nói
+    cleaned = re.sub(r"\b(\d{1,2}):(\d{2})\b", r"\1 giờ \2", cleaned)
+    cleaned = re.sub(r"(?i)(\d+(?:[.,]\d+)?)\s*kwh\b", r"\1 ki lô oát giờ", cleaned)
+    cleaned = re.sub(r"(?i)(\d+(?:[.,]\d+)?)\s*w\b", r"\1 oát", cleaned)
+    cleaned = re.sub(r"(?i)(\d+(?:[.,]\d+)?)\s*v\b", r"\1 vôn", cleaned)
+    cleaned = re.sub(r"(?i)(\d+(?:[.,]\d+)?)\s*a\b", r"\1 am pe", cleaned)
+    cleaned = re.sub(r"(?i)(\d+(?:[.,]\d+)?)\s*km/h\b", r"\1 ki lô mét giờ", cleaned)
+    cleaned = cleaned.replace("°C", " độ").replace("℃", " độ").replace("%", " phần trăm")
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned[:380]
 
@@ -106,12 +121,12 @@ async def _synth_gtts(text: str) -> Tuple[bytes, str] | None:
     return None
 
 
-async def _synth_edge(text: str, voice_name: str, timeout: float = 3.2) -> Tuple[bytes, str] | None:
+async def _synth_edge(text: str, voice_name: str, timeout: float = 1.6) -> Tuple[bytes, str] | None:
     try:
         import edge_tts
 
         async def _collect() -> bytes:
-            comm = edge_tts.Communicate(text, voice_name, rate="+7%")
+            comm = edge_tts.Communicate(text, voice_name, rate="+4%")
             chunks = bytearray()
             async for chunk in comm.stream():
                 if chunk["type"] == "audio":
@@ -128,17 +143,33 @@ async def _synth_edge(text: str, voice_name: str, timeout: float = 3.2) -> Tuple
 
 async def _synth_fast_neural(text: str, edge_voice: str) -> Tuple[bytes, str] | None:
     """
-    Chạy song song Edge Neural + gTTS:
-    - Nếu Edge Neural xong trong <= 2.2s -> ưu tiên giọng Neural cực mượt.
-    - Nếu mạng tới Microsoft chậm hơn 2.2s -> trả luôn gTTS (~1.2s), không để user phải chờ lâu!
+    Chạy thông minh Edge Neural + gTTS kèm Circuit-Breaker:
+    - Khi Edge TTS hoạt động tốt (vd: local ~0.75s): ưu tiên giọng Neural cực tự nhiên như người thật.
+    - Nếu IP Cloud (vd: Render) bị Microsoft chặn/timeout 2 lần liên tiếp -> tự động chuyển thẳng gTTS (~0.3s)
+      trong 15 phút để KHÔNG bao giờ phải chờ oan, sau đó tự dò lại Edge.
     """
-    edge_task = asyncio.create_task(_synth_edge(text, edge_voice, timeout=2.2))
+    global _EDGE_FAIL_COUNT, _EDGE_DISABLED_UNTIL
+
+    now = time.monotonic()
+    if now < _EDGE_DISABLED_UNTIL:
+        gtts_res = await _synth_gtts(text)
+        if gtts_res:
+            return gtts_res
+        return await _synth_piper(text)
+
+    edge_task = asyncio.create_task(_synth_edge(text, edge_voice, timeout=1.6))
     gtts_task = asyncio.create_task(_synth_gtts(text))
 
     edge_res = await edge_task
     if edge_res:
+        _EDGE_FAIL_COUNT = 0
         gtts_task.cancel()
         return edge_res
+
+    _EDGE_FAIL_COUNT += 1
+    if _EDGE_FAIL_COUNT >= 2:
+        _EDGE_DISABLED_UNTIL = now + _EDGE_COOLDOWN_SEC
+        print("⚠️ Edge TTS timeout/bị chặn 2 lần liên tiếp -> bật fast-mode gTTS (~0.3s) trong 15 phút.")
 
     gtts_res = await gtts_task
     if gtts_res:

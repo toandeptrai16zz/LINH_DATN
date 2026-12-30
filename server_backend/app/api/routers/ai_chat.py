@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from fastapi.responses import Response
 from pydantic import BaseModel
 from typing import Optional
+import asyncio
 import json
 
 from app.core.config import settings
@@ -55,14 +56,18 @@ async def ai_chat(
     req: ChatRequest,
     user_email: Optional[str] = Depends(get_optional_user_email),
 ):
-    all_devices = await get_accessible_devices_for_user(user_email)
-    latest_sensor = await db.db["sensors"].find_one({}, {"_id": 0}, sort=[("timestamp", -1)])
+    all_devices, latest_sensor, latest_power = await asyncio.gather(
+        get_accessible_devices_for_user(user_email),
+        db.db["sensors"].find_one({}, {"_id": 0}, sort=[("timestamp", -1)]),
+        db.db["power_metrics"].find_one({}, {"_id": 0}, sort=[("timestamp", -1)]),
+    )
 
-    # AI 3 tầng thống nhất: Fast-Path (<20ms) -> Groq Cloud 70B (hoặc Ollama local) -> Local NLU
+    # AI 3 tầng thống nhất: Fast-Path (<20ms) -> Groq Cloud (hoặc Ollama local) -> Local NLU
     data = await local_ai.chat(
         req.message,
         all_devices,
         sensor=latest_sensor,
+        power=latest_power,
         assistant_name=(req.assistant_name or "Nova").strip(),
         session_id=(req.session_id or "default").strip(),
     )
