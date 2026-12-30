@@ -103,10 +103,15 @@ async def get_all_devices(
 
 
 @router.get("/devices/available-pins")
-async def get_available_pins():
-    collection = db.db["devices"]
-    used_pins = await collection.distinct("gpio_pin")
-    used_pins = [p for p in used_pins if p is not None]
+async def get_available_pins(
+    user_email: Optional[str] = Depends(get_optional_user_email),
+):
+    accessible_devices = await get_accessible_devices_for_user(user_email)
+    used_pins = {
+        d.get("gpio_pin")
+        for d in accessible_devices
+        if d.get("gpio_pin") is not None
+    }
 
     # Các chân cứng (Hardware Pins) đã gắn cảm biến/nút/IR trên ESP32-S3 N8R2
     hardcoded_pins = settings.ESP32_HARDCODED_PINS

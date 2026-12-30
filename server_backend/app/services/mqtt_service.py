@@ -284,6 +284,7 @@ Trả về ĐÚNG 1 JSON, KHÔNG markdown: {{"fan_action": true, "message": "Câ
                             ac_present = device_data.get(f"ac_sense{ch_suffix}")
                             hw_fault = device_data.get(f"fault{ch_suffix}")
 
+                            from app.services.device_control_service import get_device_authorized_emails
                             for device in all_devices:
                                 if device.get("gpio_pin") == gpio_pin:
                                     logical_status = not physical_state if device.get("is_inverted") else physical_state
@@ -315,12 +316,15 @@ Trả về ĐÚNG 1 JSON, KHÔNG markdown: {{"fan_action": true, "message": "Câ
                                         ws_payload["ac_present"] = bool(ac_present)
                                     if hw_fault is not None:
                                         ws_payload["hw_fault"] = bool(hw_fault)
-                                    await ws_manager.broadcast({
-                                        "event": "device_update",
-                                        "data": ws_payload
-                                    })
+                                    allowed_emails = await get_device_authorized_emails(device)
+                                    await ws_manager.broadcast_to_users(
+                                        {
+                                            "event": "device_update",
+                                            "data": ws_payload
+                                        },
+                                        allowed_emails=allowed_emails,
+                                    )
                                     print(f"🔘 Nút bấm / LINHV3: {device['device_id']} → {logical_status} (AC={ac_present})")
-                                    break
 
                 if self.loop is not None and self.loop.is_running():
                     asyncio.run_coroutine_threadsafe(broadcast_device_status(), self.loop)
