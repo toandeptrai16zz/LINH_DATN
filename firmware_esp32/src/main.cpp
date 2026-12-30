@@ -36,7 +36,25 @@
 
 #if ENABLE_PZEM
 #include <PZEM004Tv30.h>
-PZEM004Tv30 pzem(Serial1, PIN_PZEM_RX, PIN_PZEM_TX);
+PZEM004Tv30 *pzem = nullptr;
+bool pzemPinsSwapped = false;
+uint8_t pzemFailCount = 0;
+
+void initPzemUart(bool swapped) {
+  pzemPinsSwapped = swapped;
+  int rxPin = swapped ? PIN_PZEM_TX : PIN_PZEM_RX;
+  int txPin = swapped ? PIN_PZEM_RX : PIN_PZEM_TX;
+  if (pzem != nullptr) {
+    delete pzem;
+    pzem = nullptr;
+  }
+  Serial1.end();
+  delay(20);
+  Serial1.begin(PZEM_BAUD, SERIAL_8N1, rxPin, txPin);
+  pzem = new PZEM004Tv30(Serial1, rxPin, txPin);
+  Serial.printf("🔌 PZEM UART1 init: RX=GPIO%d | TX=GPIO%d (%s)\n",
+                rxPin, txPin, swapped ? "AUTO-SWAPPED" : "DEFAULT");
+}
 #endif
 
 #if ENABLE_ENV_SENSOR
@@ -525,20 +543,28 @@ void handleAcSenseVerification() {
 // ==================== 3. ĐỌC ĐIỆN NĂNG PZEM-004T-100A-V3 ====================
 void handlePzemSensor() {
 #if ENABLE_PZEM
+  if (pzem == nullptr) return;
   unsigned long now = millis();
   if (now - lastPzemTime < PZEM_INTERVAL_MS) return;
   lastPzemTime = now;
 
-  float voltage = pzem.voltage();
+  float voltage = pzem->voltage();
   if (isnan(voltage)) {
-    return; // Chưa cấp 220VAC cho PZEM hoặc chưa cắm module
+    pzemFailCount++;
+    // Nếu đọc NaN 2 lần liên tiếp -> tự động đảo chân RX/TX (13/14 <-> 14/13) qua mạch dịch mức 2 chiều BSS138
+    if (pzemFailCount >= 2) {
+      pzemFailCount = 0;
+      initPzemUart(!pzemPinsSwapped);
+    }
+    return;
   }
+  pzemFailCount = 0;
 
-  float current = pzem.current();
-  float power   = pzem.power();
-  float energy  = pzem.energy();
-  float freq    = pzem.frequency();
-  float pf      = pzem.pf();
+  float current = pzem->current();
+  float power   = pzem->power();
+  float energy  = pzem->energy();
+  float freq    = pzem->frequency();
+  float pf      = pzem->pf();
 
   if (isnan(current)) current = 0.0f;
   if (isnan(power))   power = 0.0f;
@@ -702,10 +728,9 @@ void setup() {
   // 2) Khởi tạo cảm biến môi trường J6 (AHT20 / SHT31 / DHT22)
   initEnvSensor();
 
-  // 3) Khởi tạo UART1 cho PZEM-004T-100A-V3 (9600-8N1)
+  // 3) Khởi tạo UART1 cho PZEM-004T-100A-V3 (9600-8N1, hỗ trợ auto-swap RX/TX)
 #if ENABLE_PZEM
-  Serial1.begin(PZEM_BAUD, SERIAL_8N1, PIN_PZEM_RX, PIN_PZEM_TX);
-  Serial.println("✅ UART1 PZEM-004T-100A-V3 (9600-8N1) sẵn sàng!");
+  initPzemUart(false);
 #endif
 
   // 4) Kết nối WiFi & MQTT
