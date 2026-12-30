@@ -32,6 +32,37 @@ IR_PROTOCOLS = [
 ]
 
 VALID_SHARE_ROLES = {"view", "control", "admin"}
+ROLE_RANK = {"view": 1, "control": 2, "admin": 3, "owner": 4}
+
+
+def get_admin_emails() -> set[str]:
+    return {
+        e.strip().lower()
+        for e in (getattr(settings, "ADMIN_EMAILS", None) or [])
+        if isinstance(e, str) and e.strip()
+    }
+
+
+def get_primary_admin_email() -> str:
+    admins = getattr(settings, "ADMIN_EMAILS", None) or []
+    for e in admins:
+        if isinstance(e, str) and e.strip():
+            return e.strip().lower()
+    return "haquangchuong28@gmail.com"
+
+
+def is_super_admin(user_email: Optional[str]) -> bool:
+    if not user_email:
+        return False
+    return user_email.strip().lower() in get_admin_emails()
+
+
+def _max_role(r1: Optional[str], r2: Optional[str]) -> Optional[str]:
+    if not r1:
+        return r2
+    if not r2:
+        return r1
+    return r1 if ROLE_RANK.get(r1, 0) >= ROLE_RANK.get(r2, 0) else r2
 
 
 def clamp_ac_temp(value: Any) -> int:
@@ -96,7 +127,10 @@ def normalize_device_doc(
 
     owner_email = (d.get("owner_email") or "").strip().lower()
     me = (user_email or "").strip().lower()
-    if share_role:
+    if is_super_admin(me):
+        d["access_role"] = "owner"
+        d["is_shared"] = False
+    elif share_role:
         d["access_role"] = share_role
         d["is_shared"] = True
     elif not me or not owner_email or owner_email == me:
@@ -109,6 +143,23 @@ def normalize_device_doc(
     return d
 
 
+async def get_user_home_role(user_email: Optional[str]) -> Optional[str]:
+    """Trả về quyền cả nhà của user: 'owner' (Quản trị viên tối cao) | 'admin' | 'control' | 'view' | None."""
+    if not user_email:
+        return "owner"
+    me = user_email.strip().lower()
+    if is_super_admin(me):
+        return "owner"
+    memberships = await db.db["home_members"].find(
+        {"member_email": me, "status": "accepted"},
+        {"_id": 0},
+    ).to_list(50)
+    best: Optional[str] = None
+    for m in memberships:
+        best = _max_role(best, m.get("role", "view"))
+    return best
+
+
 async def get_user_device_role(
     device: dict[str, Any],
     user_email: Optional[str],
@@ -118,19 +169,38 @@ async def get_user_device_role(
         return "owner"  # Backward-compatible cho script/curl nội bộ không kèm JWT
 
     me = user_email.strip().lower()
-    owner_email = (device.get("owner_email") or "").strip().lower()
+    if is_super_admin(me):
+        return "owner"
 
+    owner_email = (device.get("owner_email") or "").strip().lower()
     if not owner_email or owner_email == me:
         return "owner"
 
+    # 1. Kiểm tra quyền thành viên cả nhà (home_members)
+    home_role: Optional[str] = None
+    memberships = await db.db["home_members"].find(
+        {"member_email": me, "status": "accepted"},
+        {"_id": 0},
+    ).to_list(50)
+    admin_emails = get_admin_emails()
+    for m in memberships:
+        m_owner = (m.get("owner_email") or "").strip().lower()
+        # Thành viên do Quản trị viên chính thêm sẽ áp dụng cho toàn bộ nhà;
+        # thành viên do chủ thiết bị cụ thể thêm áp dụng cho mọi thiết bị của chủ đó.
+        if m_owner in admin_emails or m_owner == owner_email:
+            home_role = _max_role(home_role, m.get("role", "view"))
+
+    # 2. Kiểm tra quyền chia sẻ riêng từng thiết bị (device_shares)
+    dev_role: Optional[str] = None
     share = await db.db["device_shares"].find_one({
         "device_id": device["device_id"],
         "shared_with_email": me,
         "status": "accepted",
     })
     if share:
-        return share.get("role", "view")
-    return None
+        dev_role = share.get("role", "view")
+
+    return _max_role(home_role, dev_role)
 
 
 async def assert_device_permission(
@@ -164,7 +234,21 @@ async def get_device_authorized_emails(
     owner = (device.get("owner_email") or "").strip().lower()
     if not owner:
         return None
-    emails = {owner}
+    admin_emails = get_admin_emails()
+    emails = {owner, *admin_emails}
+
+    # Tất cả thành viên cả nhà thuộc chủ nhà hoặc quản trị viên chính
+    home_members = await db.db["home_members"].find(
+        {"status": "accepted"},
+        {"owner_email": 1, "member_email": 1, "_id": 0},
+    ).to_list(200)
+    for hm in home_members:
+        hm_owner = (hm.get("owner_email") or "").strip().lower()
+        hm_member = (hm.get("member_email") or "").strip().lower()
+        if hm_member and (hm_owner in admin_emails or hm_owner == owner):
+            emails.add(hm_member)
+
+    # Thành viên chia sẻ riêng thiết bị này
     shares = await db.db["device_shares"].find(
         {"device_id": device["device_id"], "status": "accepted"},
         {"shared_with_email": 1, "_id": 0},
@@ -184,6 +268,26 @@ async def get_accessible_devices_for_user(user_email: Optional[str]) -> list[dic
         return [normalize_device_doc(d) for d in all_docs]
 
     me = user_email.strip().lower()
+    if is_super_admin(me):
+        return [normalize_device_doc(d, user_email=me) for d in all_docs]
+
+    # Quyền cả nhà (home_members)
+    admin_emails = get_admin_emails()
+    home_memberships = await db.db["home_members"].find(
+        {"member_email": me, "status": "accepted"},
+        {"_id": 0},
+    ).to_list(50)
+    global_home_role: Optional[str] = None
+    owner_home_roles: dict[str, str] = {}
+    for hm in home_memberships:
+        hm_owner = (hm.get("owner_email") or "").strip().lower()
+        hm_role = hm.get("role", "view")
+        if hm_owner in admin_emails:
+            global_home_role = _max_role(global_home_role, hm_role)
+        elif hm_owner:
+            owner_home_roles[hm_owner] = _max_role(owner_home_roles.get(hm_owner), hm_role) or hm_role
+
+    # Quyền chia sẻ riêng thiết bị (device_shares)
     accepted_shares = await db.db["device_shares"].find(
         {"shared_with_email": me, "status": "accepted"},
         {"_id": 0},
@@ -196,8 +300,12 @@ async def get_accessible_devices_for_user(user_email: Optional[str]) -> list[dic
         dev_id = doc.get("device_id")
         if not owner or owner == me:
             visible.append(normalize_device_doc(doc, user_email=me))
-        elif dev_id in share_map:
-            visible.append(normalize_device_doc(doc, user_email=me, share_role=share_map[dev_id]))
+            continue
+
+        eff_role = _max_role(global_home_role, owner_home_roles.get(owner))
+        eff_role = _max_role(eff_role, share_map.get(dev_id))
+        if eff_role:
+            visible.append(normalize_device_doc(doc, user_email=me, share_role=eff_role))
     return visible
 
 

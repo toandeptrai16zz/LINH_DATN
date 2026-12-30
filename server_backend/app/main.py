@@ -30,6 +30,18 @@ FIRMWARE_DEVICE_IDS = ["led_1", "fan_1", "ac_1", "led_2", "led_3", "led_4"] # Da
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await connect_to_mongo()
+    # Đồng bộ chủ sở hữu các thiết bị mẫu legacy (admin@smarthome.com / chưa có owner) sang Quản trị viên chính
+    if db.db is not None and settings.ADMIN_EMAILS:
+        primary_admin = settings.ADMIN_EMAILS[0].strip().lower()
+        try:
+            res = await db.db["devices"].update_many(
+                {"$or": [{"owner_email": {"$exists": False}}, {"owner_email": None}, {"owner_email": ""}, {"owner_email": "admin@smarthome.com"}]},
+                {"$set": {"owner_email": primary_admin}},
+            )
+            if res.modified_count:
+                print(f"👑 Đã chuyển {res.modified_count} thiết bị mặc định sang Quản trị viên: {primary_admin}")
+        except Exception as e:
+            print(f"⚠️ Không thể đồng bộ owner mặc định: {e}")
     await mqtt.start()
     global scheduler_task
     scheduler_task = asyncio.create_task(run_scheduler_loop())

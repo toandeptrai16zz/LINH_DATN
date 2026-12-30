@@ -252,6 +252,99 @@ class ApiService {
     ];
   }
 
+  // === QUẢN LÝ THÀNH VIÊN CẢ NHÀ (HOME MEMBERS) ===
+
+  static Future<Map<String, dynamic>?> getHomeMembers() async {
+    try {
+      final response = await http
+          .get(
+            Uri.parse('${Constants.baseUrl}/home/members'),
+            headers: await _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode == 200) {
+        return jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      print("❌ Lỗi lấy danh sách thành viên nhà: $e");
+    }
+    return null;
+  }
+
+  static Future<Map<String, dynamic>> addHomeMember(
+    String email,
+    String role, {
+    bool instant = true,
+  }) async {
+    try {
+      final response = await http
+          .post(
+            Uri.parse('${Constants.baseUrl}/home/members'),
+            headers: await _authHeaders(json: true),
+            body: jsonEncode({"email": email, "role": role, "instant": instant}),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode == 200) {
+        final body = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+        return {"success": true, "message": body['message'] ?? "Đã thêm thành viên!"};
+      }
+      return {
+        "success": false,
+        "message": _extractError(response, "Không thể thêm thành viên"),
+      };
+    } catch (e) {
+      return {"success": false, "message": "Lỗi kết nối Server: $e"};
+    }
+  }
+
+  static Future<Map<String, dynamic>> updateHomeMemberRole(
+    String memberEmail,
+    String role,
+  ) async {
+    try {
+      final encodedEmail = Uri.encodeComponent(memberEmail);
+      final response = await http
+          .put(
+            Uri.parse('${Constants.baseUrl}/home/members/$encodedEmail'),
+            headers: await _authHeaders(json: true),
+            body: jsonEncode({"role": role}),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode == 200) {
+        final body = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+        return {"success": true, "message": body['message'] ?? "Đã cập nhật quyền"};
+      }
+      return {
+        "success": false,
+        "message": _extractError(response, "Không thể cập nhật quyền"),
+      };
+    } catch (e) {
+      return {"success": false, "message": "Lỗi kết nối: $e"};
+    }
+  }
+
+  static Future<Map<String, dynamic>> removeHomeMember(String memberEmail) async {
+    try {
+      final encodedEmail = Uri.encodeComponent(memberEmail);
+      final response = await http
+          .delete(
+            Uri.parse('${Constants.baseUrl}/home/members/$encodedEmail'),
+            headers: await _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode == 200) {
+        final body = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+        return {"success": true, "message": body['message'] ?? "Đã xóa thành viên"};
+      }
+      return {
+        "success": false,
+        "message": _extractError(response, "Không thể xóa thành viên"),
+      };
+    } catch (e) {
+      return {"success": false, "message": "Lỗi kết nối: $e"};
+    }
+  }
+
   // === CHIA SẺ THIẾT BỊ QUA GMAIL ===
 
   static Future<Map<String, dynamic>?> getDeviceShares(String deviceId) async {

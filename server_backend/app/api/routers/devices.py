@@ -25,6 +25,9 @@ from app.services.device_control_service import (
     get_accessible_devices_for_user,
     get_device_authorized_emails,
     get_user_device_role,
+    get_user_home_role,
+    get_primary_admin_email,
+    is_super_admin,
     assert_device_permission,
     apply_device_control,
 )
@@ -193,12 +196,13 @@ async def create_device(
     await collection.insert_one(new_device.copy())
     normalized = normalize_device_doc(new_device, user_email=user_email)
 
+    allowed_emails = await get_device_authorized_emails(new_device)
     await ws_manager.broadcast_to_users(
         {
             "event": "device_added",
             "data": {**normalized, "created_at": str(now), "updated_at": str(now)},
         },
-        allowed_emails={user_email} if user_email else None,
+        allowed_emails=allowed_emails,
     )
     return {"message": "Thêm thành công", "data": normalized}
 
@@ -705,6 +709,282 @@ async def revoke_device_share(
         "data": {"device_id": device_id, "shared_with_email": target},
     })
     return {"message": f"Đã thu hồi quyền truy cập của {target}"}
+
+
+# ============================================================
+# 3B. QUẢN LÝ THÀNH VIÊN CẢ NHÀ (HOME MEMBERS - TOÀN BỘ THIẾT BỊ)
+# ============================================================
+
+async def _resolve_home_owner_and_caller(user_email: Optional[str]) -> tuple[str, str, bool]:
+    """
+    Trả về (home_owner_email, caller_role, can_manage):
+    - Quản trị viên tối cao (haquangchuong28@gmail.com): owner, toàn quyền.
+    - Thành viên được cấp quyền admin cả nhà: admin, được phép thêm/sửa/xóa thành viên.
+    - Thành viên control/view: xem danh sách thành viên, có thể tự rời khỏi nhà.
+    - Người dùng mới chưa thuộc nhà nào: quản lý nhà riêng của chính họ.
+    """
+    primary_admin = get_primary_admin_email()
+    if not user_email:
+        return primary_admin, "owner", True
+
+    me = user_email.strip().lower()
+    if is_super_admin(me):
+        return primary_admin, "owner", True
+
+    membership = await db.db["home_members"].find_one(
+        {"member_email": me, "status": "accepted"},
+        {"_id": 0},
+    )
+    if membership:
+        m_owner = (membership.get("owner_email") or primary_admin).strip().lower()
+        m_role = membership.get("role", "view")
+        return m_owner, m_role, m_role in {"owner", "admin"}
+
+    return me, "owner", True
+
+
+@router.get("/home/members")
+async def list_home_members(
+    user_email: Optional[str] = Depends(get_optional_user_email),
+):
+    home_owner, caller_role, can_manage = await _resolve_home_owner_and_caller(user_email)
+    me = (user_email or "").strip().lower()
+
+    owner_user = await db.db["users"].find_one({"email": home_owner})
+    owner_name = (owner_user.get("full_name") if owner_user else None) or home_owner.split("@")[0]
+
+    members = [
+        {
+            "email": home_owner,
+            "name": owner_name,
+            "role": "owner",
+            "status": "accepted",
+            "is_owner": True,
+            "is_me": bool(me and home_owner == me),
+        }
+    ]
+
+    docs = await db.db["home_members"].find(
+        {"owner_email": home_owner}
+    ).sort("created_at", 1).to_list(100)
+
+    for m in docs:
+        target_email = (m.get("member_email") or "").strip().lower()
+        if not target_email or target_email == home_owner:
+            continue
+        u = await db.db["users"].find_one({"email": target_email})
+        display_name = (u.get("full_name") if u else None) or target_email.split("@")[0]
+        members.append({
+            "id": str(m["_id"]),
+            "email": target_email,
+            "name": display_name,
+            "role": m.get("role", "control"),
+            "status": m.get("status", "accepted"),
+            "is_owner": False,
+            "is_me": bool(me and target_email == me),
+            "created_at": str(m.get("created_at", "")),
+        })
+
+    device_count = await db.db["devices"].count_documents(
+        {} if is_super_admin(home_owner) else {"owner_email": home_owner}
+    )
+
+    return {
+        "home_owner": home_owner,
+        "home_name": "Ngôi nhà thông minh NexHome",
+        "device_count": device_count,
+        "caller_role": caller_role,
+        "can_manage": can_manage,
+        "members": members,
+    }
+
+
+@router.get("/home/members/accept")
+async def accept_home_invite_via_email(token: str = Query(..., min_length=12)):
+    rec = await db.db["home_members"].find_one({"invite_token": token})
+    if not rec:
+        return _share_result_html(
+            "Lời mời không hợp lệ",
+            "Liên kết mời vào nhà đã hết hạn hoặc đã bị quản trị viên thu hồi.",
+            ok=False,
+        )
+
+    now = datetime.utcnow()
+    await db.db["home_members"].update_one(
+        {"_id": rec["_id"]},
+        {"$set": {"status": "accepted", "accepted_at": now, "updated_at": now}},
+    )
+    await ws_manager.broadcast({
+        "event": "share_updated",
+        "data": {
+            "scope": "home",
+            "member_email": rec["member_email"],
+            "role": rec.get("role", "control"),
+            "status": "accepted",
+        },
+    })
+    role_vi = ROLE_LABELS_VI.get(rec.get("role", "control"), "Điều khiển")
+    return _share_result_html(
+        "Chào mừng vào Nhà Thông Minh!",
+        f"Bạn đã được cấp quyền <strong>{role_vi}</strong> cho <strong>toàn bộ thiết bị trong nhà</strong>. "
+        f"Hãy mở ứng dụng NexHome bằng Gmail <strong>{rec['member_email']}</strong> để điều khiển ngay!",
+        ok=True,
+    )
+
+
+@router.post("/home/members")
+async def add_home_member(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    data: dict = Body(...),
+    user_email: str = Depends(require_user_email),
+):
+    home_owner, caller_role, can_manage = await _resolve_home_owner_and_caller(user_email)
+    if not can_manage:
+        raise HTTPException(
+            status_code=403,
+            detail="Chỉ Quản trị viên mới có quyền thêm thành viên cho cả nhà.",
+        )
+
+    target_email = str(data.get("email", "")).strip().lower()
+    role = str(data.get("role", "control")).strip().lower()
+    instant = bool(data.get("instant", True))  # Mặc định kích hoạt ngay để thành viên dùng luôn
+
+    if not target_email or "@" not in target_email or "." not in target_email.split("@")[-1]:
+        raise HTTPException(status_code=400, detail="Địa chỉ Gmail không hợp lệ.")
+    if role not in VALID_SHARE_ROLES:
+        raise HTTPException(status_code=400, detail="Quyền hạn chỉ hỗ trợ: view, control, admin.")
+    if target_email == home_owner or target_email == user_email.strip().lower():
+        raise HTTPException(status_code=400, detail="Tài khoản này đã là Quản trị viên của nhà rồi.")
+
+    inviter = await db.db["users"].find_one({"email": user_email})
+    inviter_name = (inviter.get("full_name") if inviter else None) or user_email.split("@")[0]
+
+    invite_token = secrets.token_urlsafe(24)
+    now = datetime.utcnow()
+    new_status = "accepted" if instant else "pending"
+
+    await db.db["home_members"].update_one(
+        {"owner_email": home_owner, "member_email": target_email},
+        {
+            "$set": {
+                "owner_email": home_owner,
+                "invited_by": user_email,
+                "member_email": target_email,
+                "role": role,
+                "status": new_status,
+                "invite_token": invite_token,
+                "updated_at": now,
+                **({"accepted_at": now} if instant else {}),
+            },
+            "$setOnInsert": {"created_at": now},
+        },
+        upsert=True,
+    )
+
+    public_base = _resolve_public_base_url(request)
+    accept_url = f"{public_base}/home/members/accept?token={invite_token}"
+    background_tasks.add_task(
+        send_device_share_invite_sync,
+        target_email,
+        inviter_name,
+        user_email,
+        "Toàn bộ ngôi nhà (Tất cả thiết bị)",
+        "Cả nhà NexHome",
+        role,
+        accept_url,
+    )
+
+    await ws_manager.broadcast_to_users(
+        {
+            "event": "share_updated",
+            "data": {
+                "scope": "home",
+                "member_email": target_email,
+                "role": role,
+                "status": new_status,
+            },
+        },
+        allowed_emails={home_owner, user_email.strip().lower(), target_email},
+    )
+
+    role_vi = ROLE_LABELS_VI.get(role, role)
+    msg = (
+        f"Đã thêm {target_email} ({role_vi} cả nhà) — có thể đăng nhập điều khiển ngay!"
+        if instant
+        else f"Đã gửi lời mời tham gia cả nhà tới {target_email}!"
+    )
+    return {
+        "message": msg,
+        "email": target_email,
+        "role": role,
+        "status": new_status,
+    }
+
+
+@router.put("/home/members/{member_email}")
+async def update_home_member_role(
+    member_email: str,
+    data: dict = Body(...),
+    user_email: str = Depends(require_user_email),
+):
+    home_owner, _, can_manage = await _resolve_home_owner_and_caller(user_email)
+    if not can_manage:
+        raise HTTPException(status_code=403, detail="Chỉ Quản trị viên mới được đổi quyền thành viên.")
+
+    new_role = str(data.get("role", "")).strip().lower()
+    if new_role not in VALID_SHARE_ROLES:
+        raise HTTPException(status_code=400, detail="Quyền hạn không hợp lệ.")
+
+    target = member_email.strip().lower()
+    if target == home_owner:
+        raise HTTPException(status_code=400, detail="Không thể đổi quyền của Quản trị viên chính.")
+
+    res = await db.db["home_members"].update_one(
+        {"owner_email": home_owner, "member_email": target},
+        {"$set": {"role": new_role, "status": "accepted", "updated_at": datetime.utcnow()}},
+    )
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thành viên trong nhà.")
+
+    await ws_manager.broadcast_to_users(
+        {
+            "event": "share_updated",
+            "data": {"scope": "home", "member_email": target, "role": new_role},
+        },
+        allowed_emails={home_owner, user_email.strip().lower(), target},
+    )
+    return {"message": f"Đã đổi quyền của {target} thành {ROLE_LABELS_VI.get(new_role, new_role)} cả nhà."}
+
+
+@router.delete("/home/members/{member_email}")
+async def remove_home_member(
+    member_email: str,
+    user_email: str = Depends(require_user_email),
+):
+    home_owner, _, can_manage = await _resolve_home_owner_and_caller(user_email)
+    target = member_email.strip().lower()
+    me = user_email.strip().lower()
+
+    if target == home_owner:
+        raise HTTPException(status_code=400, detail="Không thể xóa Quản trị viên chính của nhà.")
+    if target != me and not can_manage:
+        raise HTTPException(status_code=403, detail="Chỉ Quản trị viên mới được xóa thành viên khác.")
+
+    res = await db.db["home_members"].delete_one(
+        {"owner_email": home_owner, "member_email": target}
+    )
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thành viên trong nhà.")
+
+    await ws_manager.broadcast_to_users(
+        {
+            "event": "share_revoked",
+            "data": {"scope": "home", "member_email": target},
+        },
+        allowed_emails={home_owner, me, target},
+    )
+    return {"message": f"Đã xóa {target} khỏi danh sách thành viên cả nhà."}
 
 
 # ============================================================

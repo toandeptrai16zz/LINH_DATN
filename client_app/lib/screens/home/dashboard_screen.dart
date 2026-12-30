@@ -24,6 +24,7 @@ import '../auth/login_screen.dart';
 import '../automation/schedule_screen.dart';
 import '../device/ac_control_sheet.dart';
 import '../device/activity_log_screen.dart';
+import '../device/home_members_screen.dart';
 import '../device/share_device_screen.dart';
 
 typedef JsonMap = Map<String, dynamic>;
@@ -2193,6 +2194,18 @@ class _HomeTabState extends State<_HomeTab> {
                     LiquidGlassButton(
                       borderRadius: 16,
                       padding: const EdgeInsets.all(11),
+                      tint: const Color(0xFFFBBF24),
+                      opacity: 0.18,
+                      onTap: () => Navigator.push(
+                        context,
+                        CupertinoPageRoute(builder: (_) => const HomeMembersScreen()),
+                      ),
+                      child: const Icon(Icons.groups_rounded, color: Color(0xFFFDE68A), size: 20),
+                    ),
+                    const SizedBox(width: 8),
+                    LiquidGlassButton(
+                      borderRadius: 16,
+                      padding: const EdgeInsets.all(11),
                       tint: const Color(0xFF34D399),
                       opacity: 0.18,
                       onTap: () => Navigator.push(
@@ -3584,6 +3597,41 @@ class _SettingsTabState extends State<_SettingsTab> {
                   child: Text(
                     "Đặt / Đổi mật khẩu đã lưu",
                     style: TextStyle(color: Colors.white, fontSize: 15),
+                  ),
+                ),
+                Icon(Icons.chevron_right_rounded, color: Colors.white54),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        GestureDetector(
+          onTap: () => Navigator.push(
+            context,
+            CupertinoPageRoute(builder: (_) => const HomeMembersScreen()),
+          ),
+          child: const LiquidGlassBox(
+            borderRadius: 20,
+            tint: Color(0xFF38BDF8),
+            opacity: 0.16,
+            padding: EdgeInsets.all(16),
+            child: Row(
+              children: [
+                Icon(Icons.groups_rounded, color: Color(0xFF38BDF8)),
+                SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        "Thành viên gia đình (Cả nhà)",
+                        style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600),
+                      ),
+                      Text(
+                        "Thêm thành viên điều khiển toàn bộ thiết bị trong nhà",
+                        style: TextStyle(color: Colors.white60, fontSize: 12),
+                      ),
+                    ],
                   ),
                 ),
                 Icon(Icons.chevron_right_rounded, color: Colors.white54),

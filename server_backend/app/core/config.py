@@ -56,6 +56,9 @@ class Settings(BaseSettings):
     # Các chân phần cứng cố định trên bo LINHV3 (không cho gán làm thiết bị đóng cắt)
     ESP32_HARDCODED_PINS: list[int] = [4, 5, 6, 9, 10, 11, 13, 14, 15, 17, 18]
 
+    # Tài khoản Quản trị viên tối cao (toàn quyền cả nhà + quản lý thành viên)
+    ADMIN_EMAILS: list[str] = ["haquangchuong28@gmail.com"]
+
     # Map 3 kênh Relay của bo LINHV3 (đồng bộ nút nhấn S2/S3/S4 & AC_SENSE_1..3)
     ESP32_RELAY_PIN_MAP: dict[str, int] = {
         "relay1": 12,

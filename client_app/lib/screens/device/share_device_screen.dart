@@ -1,6 +1,8 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import '../../services/api_service.dart';
 import '../../widgets/liquid_glass.dart';
+import 'home_members_screen.dart';
 
 class ShareDeviceScreen extends StatefulWidget {
   final String deviceId;
@@ -378,7 +380,48 @@ class _ShareDeviceScreenState extends State<ShareDeviceScreen> {
                             ],
                           ),
                         ),
-                        const SizedBox(height: 22),
+                        const SizedBox(height: 14),
+
+                        // Shortcut chuyển sang Quản lý thành viên CẢ NHÀ
+                        GestureDetector(
+                          onTap: () => Navigator.push(
+                            context,
+                            CupertinoPageRoute(builder: (_) => const HomeMembersScreen()),
+                          ),
+                          child: LiquidGlassBox(
+                            borderRadius: 20,
+                            tint: const Color(0xFF34D399),
+                            opacity: 0.14,
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+                            child: const Row(
+                              children: [
+                                Icon(Icons.groups_rounded, color: Color(0xFF34D399), size: 22),
+                                SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        "Muốn chia sẻ toàn bộ ngôi nhà?",
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 13.5,
+                                        ),
+                                      ),
+                                      Text(
+                                        "Mở Thành viên gia đình để điều khiển cả nhà",
+                                        style: TextStyle(color: Colors.white60, fontSize: 11.5),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Icon(Icons.chevron_right_rounded, color: Colors.white60),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 20),
 
                         // 2. Invite Section (Chỉ chủ sở hữu / quản trị được mời)
                         if (_canManage) ...[
