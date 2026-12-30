@@ -1093,6 +1093,8 @@ class _HomeTab extends StatefulWidget {
 
 class _HomeTabState extends State<_HomeTab> {
   bool isLoading = true;
+  int _secretTapCount = 0;
+  DateTime? _lastSecretTapAt;
   String currentTemp = "--";
   String currentHum = "--";
   StreamSubscription? _wsSubscription;
@@ -2118,6 +2120,221 @@ class _HomeTabState extends State<_HomeTab> {
     );
   }
 
+  void _handleSecretTestTap() {
+    final now = DateTime.now();
+    if (_lastSecretTapAt == null || now.difference(_lastSecretTapAt!).inMilliseconds > 2200) {
+      _secretTapCount = 1;
+    } else {
+      _secretTapCount++;
+    }
+    _lastSecretTapAt = now;
+    if (_secretTapCount >= 5) {
+      _secretTapCount = 0;
+      HapticFeedback.heavyImpact();
+      _showHiddenRelayTestSheet();
+    }
+  }
+
+  void _showHiddenRelayTestSheet() {
+    double speedMs = 120;
+    double durationS = 15;
+    String activeMode = '';
+    bool sending = false;
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (sheetCtx, setSheetState) {
+          Future<void> runMode(String mode) async {
+            setSheetState(() {
+              sending = true;
+              activeMode = mode == 'stop' ? '' : mode;
+            });
+            HapticFeedback.mediumImpact();
+            final res = await ApiService.triggerRelayTest(
+              mode,
+              speedMs: speedMs.round(),
+              durationS: durationS.round(),
+            );
+            if (!sheetCtx.mounted) return;
+            setSheetState(() => sending = false);
+            if (!mounted) return;
+            showLiquidGlassSnackBar(
+              context,
+              res['message']?.toString() ?? '',
+              isSuccess: res['success'] == true && mode != 'stop',
+              isError: res['success'] != true,
+            );
+          }
+
+          Widget modeTile(String id, String title, String subtitle, IconData icon, Color tint) {
+            final isSel = activeMode == id;
+            return GestureDetector(
+              onTap: sending ? null : () => runMode(id),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(18),
+                  color: isSel ? tint.withValues(alpha: 0.30) : Colors.white.withValues(alpha: 0.08),
+                  border: Border.all(
+                    color: isSel ? tint : Colors.white.withValues(alpha: 0.14),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 38,
+                      height: 38,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        color: tint.withValues(alpha: 0.22),
+                      ),
+                      child: Icon(icon, color: tint, size: 20),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 14,
+                            ),
+                          ),
+                          Text(
+                            subtitle,
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.62),
+                              fontSize: 11.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      isSel ? Icons.graphic_eq_rounded : Icons.play_arrow_rounded,
+                      color: isSel ? tint : Colors.white70,
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 18),
+            child: LiquidGlassBox(
+              borderRadius: 30,
+              blur: 30,
+              opacity: 0.18,
+              tint: const Color(0xFFF59E0B),
+              padding: const EdgeInsets.all(20),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.electric_bolt_rounded, color: Color(0xFFFBBF24), size: 24),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            "Test Ẩn Relay LINHV3",
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          "${speedMs.round()}ms",
+                          style: const TextStyle(
+                            color: Color(0xFFFDE68A),
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    modeTile('combo', 'Combo tổng hợp', 'Tự chạy Đuổi → Sóng → Nháy chập → Loạn xạ', Icons.auto_awesome_rounded, const Color(0xFFF59E0B)),
+                    const SizedBox(height: 8),
+                    modeTile('chase', 'Đuổi nhau (K1 → K2 → K3)', 'Relay đóng đuổi qua lại liên tục', Icons.fast_forward_rounded, const Color(0xFF38BDF8)),
+                    const SizedBox(height: 8),
+                    modeTile('strobe', 'Nháy chập siêu tốc', 'Cả 3 kênh nhấp nháy tạch tạch liên hồi', Icons.flash_on_rounded, const Color(0xFFFB7185)),
+                    const SizedBox(height: 8),
+                    modeTile('wave', 'Sóng dồn 3 kênh', 'Bật nối tiếp rồi tắt cuốn chiếu', Icons.waves_rounded, const Color(0xFF34D399)),
+                    const SizedBox(height: 8),
+                    modeTile('random', 'Nhảy ngẫu nhiên', 'Đảo ngẫu nhiên 3 relay cực vui tai', Icons.shuffle_rounded, const Color(0xFFA78BFA)),
+                    const SizedBox(height: 14),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          "Tốc độ nhảy: ${speedMs.round()} ms",
+                          style: TextStyle(color: Colors.white.withValues(alpha: 0.78), fontSize: 12.5),
+                        ),
+                        Text(
+                          "Chạy ${durationS.round()}s",
+                          style: TextStyle(color: Colors.white.withValues(alpha: 0.78), fontSize: 12.5),
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      value: speedMs,
+                      min: 70,
+                      max: 350,
+                      divisions: 14,
+                      activeColor: const Color(0xFFFBBF24),
+                      inactiveColor: Colors.white24,
+                      onChanged: (v) => setSheetState(() => speedMs = v),
+                    ),
+                    Slider(
+                      value: durationS,
+                      min: 5,
+                      max: 45,
+                      divisions: 8,
+                      activeColor: const Color(0xFF38BDF8),
+                      inactiveColor: Colors.white24,
+                      onChanged: (v) => setSheetState(() => durationS = v),
+                    ),
+                    const SizedBox(height: 6),
+                    LiquidGlassButton(
+                      tint: const Color(0xFFFB7185),
+                      opacity: 0.34,
+                      borderRadius: 16,
+                      isLoading: sending,
+                      onTap: () => runMode('stop'),
+                      child: const Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.stop_circle_rounded, color: Colors.white, size: 19),
+                          SizedBox(width: 8),
+                          Text(
+                            "DỪNG TEST & TẮT HẾT",
+                            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return RefreshIndicator(
@@ -2134,10 +2351,17 @@ class _HomeTabState extends State<_HomeTab> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Expanded(
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 48,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _handleSecretTestTap,
+                    onLongPress: () {
+                      HapticFeedback.heavyImpact();
+                      _showHiddenRelayTestSheet();
+                    },
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 48,
                         height: 48,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
@@ -2185,7 +2409,8 @@ class _HomeTabState extends State<_HomeTab> {
                           ],
                         ),
                       ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
                 const SizedBox(width: 8),

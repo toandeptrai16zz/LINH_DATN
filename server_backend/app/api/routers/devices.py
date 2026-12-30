@@ -4,6 +4,7 @@ from typing import Optional
 from datetime import datetime, timedelta
 from urllib.parse import urlparse
 from bson import ObjectId
+import json
 import secrets
 
 from app.core.database import db
@@ -129,6 +130,42 @@ async def get_available_pins(
             "is_used": is_used_by_db or is_hardcoded,
         })
     return available
+
+
+@router.post("/devices/relay-test")
+async def trigger_relay_test_mode(
+    data: dict = Body(...),
+    user_email: Optional[str] = Depends(get_optional_user_email),
+):
+    """Chế độ Test Relay ẩn cho bo LINHV3: đuổi nhau, nháy chập, sóng dồn, ngẫu nhiên, combo, stop."""
+    mode = str(data.get("mode", "combo")).strip().lower()
+    if mode not in {"combo", "chase", "strobe", "wave", "random", "stop", "off"}:
+        raise HTTPException(status_code=400, detail="Chế độ test không hợp lệ.")
+
+    try:
+        speed_ms = max(70, min(600, int(data.get("speed_ms", 130))))
+    except Exception:
+        speed_ms = 130
+    try:
+        duration_s = max(3, min(60, int(data.get("duration_s", 15))))
+    except Exception:
+        duration_s = 15
+
+    payload = json.dumps({
+        "mode": mode,
+        "speed_ms": speed_ms,
+        "duration_s": duration_s,
+    })
+    ok = await mqtt.publish("smarthome/esp/test", payload)
+    if not ok:
+        raise HTTPException(status_code=503, detail="MQTT Broker chưa sẵn sàng.")
+    return {
+        "success": True,
+        "message": "Đã dừng chế độ Test Relay!" if mode in {"stop", "off"} else f"Đang chạy hiệu ứng {mode.upper()} ({speed_ms}ms)!",
+        "mode": mode,
+        "speed_ms": speed_ms,
+        "duration_s": duration_s,
+    }
 
 
 @router.get("/devices/ir/protocols")

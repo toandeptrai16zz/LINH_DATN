@@ -252,6 +252,36 @@ class ApiService {
     ];
   }
 
+  static Future<Map<String, dynamic>> triggerRelayTest(
+    String mode, {
+    int speedMs = 130,
+    int durationS = 15,
+  }) async {
+    try {
+      final response = await http
+          .post(
+            Uri.parse('${Constants.baseUrl}/devices/relay-test'),
+            headers: await _authHeaders(json: true),
+            body: jsonEncode({
+              "mode": mode,
+              "speed_ms": speedMs,
+              "duration_s": durationS,
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode == 200) {
+        final body = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+        return {"success": true, "message": body['message'] ?? "OK"};
+      }
+      return {
+        "success": false,
+        "message": _extractError(response, "Không gửi được lệnh Test Relay"),
+      };
+    } catch (e) {
+      return {"success": false, "message": "Lỗi kết nối: $e"};
+    }
+  }
+
   // === QUẢN LÝ THÀNH VIÊN CẢ NHÀ (HOME MEMBERS) ===
 
   static Future<Map<String, dynamic>?> getHomeMembers() async {

@@ -64,6 +64,7 @@ const int mqtt_port = 1883;
 
 const char *topic_gpio_control      = "smarthome/esp/gpio/control";
 const char *topic_ir_control        = "smarthome/esp/ir/control";
+const char *topic_relay_test        = "smarthome/esp/test";
 const char *topic_device_status     = "smarthome/devices/" NODE_DEVICE_ID "/status";
 const char *topic_env_data          = "smarthome/sensors/dht11/data"; // Giữ tương thích Backend/App
 const char *topic_pir_data          = "smarthome/sensors/pir/data";
@@ -106,6 +107,107 @@ unsigned long lastAcSensePoll = 0;
 unsigned long lastMqttRetry = 0;
 unsigned long lastWifiCheck = 0;
 unsigned long lastOverloadAlert = 0;
+
+// ==================== CHẾ ĐỘ TEST RELAY ẨN (ĐUỔI NHAU / NHÁY CHẬP / SÓNG) ====================
+void publishChannelStatus();
+void setRelayChannel(int idx, bool on, bool publishAck = true);
+
+enum class RelayTestMode : uint8_t { OFF = 0, CHASE, STROBE, WAVE, RANDOM, COMBO };
+RelayTestMode relayTestMode = RelayTestMode::OFF;
+unsigned long testLastStepMs = 0;
+unsigned long testEndMs = 0;
+unsigned long testStepIntervalMs = 130;
+uint16_t testStepIndex = 0;
+
+void applyTestMask(uint8_t mask) {
+  for (int i = 0; i < NUM_CHANNELS; i++) {
+    bool on = ((mask >> i) & 0x01) != 0;
+    channels[i].commandedOn = on;
+    digitalWrite(RELAY_PINS[i], relayLogicLevel(on));
+    channels[i].lastSwitchMs = millis();
+    channels[i].pendingVerify = true;
+  }
+}
+
+void stopRelayTestMode() {
+  if (relayTestMode == RelayTestMode::OFF) return;
+  relayTestMode = RelayTestMode::OFF;
+  for (int i = 0; i < NUM_CHANNELS; i++) {
+    setRelayChannel(i, false, false);
+  }
+  publishChannelStatus();
+  Serial.println("🛑 Đã dừng chế độ Test Relay -> Tắt an toàn cả 3 kênh.");
+}
+
+void startRelayTestMode(const String &modeStr, unsigned long speedMs, unsigned long durationS) {
+  String m = modeStr;
+  m.toLowerCase();
+  if (m == "stop" || m == "off") {
+    stopRelayTestMode();
+    return;
+  }
+  if (m == "chase") relayTestMode = RelayTestMode::CHASE;
+  else if (m == "strobe") relayTestMode = RelayTestMode::STROBE;
+  else if (m == "wave") relayTestMode = RelayTestMode::WAVE;
+  else if (m == "random") relayTestMode = RelayTestMode::RANDOM;
+  else relayTestMode = RelayTestMode::COMBO;
+
+  testStepIntervalMs = constrain(speedMs, 70UL, 600UL);
+  unsigned long durMs = constrain(durationS, 3UL, 60UL) * 1000UL;
+  testEndMs = millis() + durMs;
+  testLastStepMs = 0;
+  testStepIndex = 0;
+  Serial.printf("🎉 BẮT ĐẦU TEST RELAY: mode=%s | speed=%lums | duration=%lus\n",
+                m.c_str(), testStepIntervalMs, durationS);
+}
+
+void handleRelayTestShow() {
+  if (relayTestMode == RelayTestMode::OFF) return;
+  unsigned long now = millis();
+  if (now >= testEndMs) {
+    stopRelayTestMode();
+    return;
+  }
+  if (now - testLastStepMs < testStepIntervalMs) return;
+  testLastStepMs = now;
+
+  // Các chuỗi bit 3 kênh (bit0=K1, bit1=K2, bit2=K3)
+  static const uint8_t CHASE_SEQ[]  = {0b001, 0b010, 0b100, 0b010};
+  static const uint8_t STROBE_SEQ[] = {0b111, 0b000, 0b101, 0b010, 0b111, 0b000};
+  static const uint8_t WAVE_SEQ[]   = {0b001, 0b011, 0b111, 0b110, 0b100, 0b000};
+
+  RelayTestMode active = relayTestMode;
+  if (relayTestMode == RelayTestMode::COMBO) {
+    uint8_t phase = (testStepIndex / 12) % 4;
+    if (phase == 0) active = RelayTestMode::CHASE;
+    else if (phase == 1) active = RelayTestMode::WAVE;
+    else if (phase == 2) active = RelayTestMode::STROBE;
+    else active = RelayTestMode::RANDOM;
+  }
+
+  uint8_t mask = 0;
+  switch (active) {
+    case RelayTestMode::CHASE:
+      mask = CHASE_SEQ[testStepIndex % sizeof(CHASE_SEQ)];
+      break;
+    case RelayTestMode::STROBE:
+      mask = STROBE_SEQ[testStepIndex % sizeof(STROBE_SEQ)];
+      break;
+    case RelayTestMode::WAVE:
+      mask = WAVE_SEQ[testStepIndex % sizeof(WAVE_SEQ)];
+      break;
+    case RelayTestMode::RANDOM:
+      mask = (uint8_t)(random(1, 8));
+      if (testStepIndex % 3 == 0) mask = (uint8_t)(random(0, 8));
+      break;
+    default:
+      mask = 0;
+      break;
+  }
+
+  applyTestMask(mask);
+  testStepIndex++;
+}
 
 // ==================== HỖ TRỢ ĐỌC / XUẤT & PUBLISH ====================
 int relayIndexByPin(int pin) {
@@ -153,7 +255,7 @@ void publishChannelStatus() {
   client.publish(topic_device_status, buf);
 }
 
-void setRelayChannel(int idx, bool on, bool publishAck = true) {
+void setRelayChannel(int idx, bool on, bool publishAck) {
   if (idx < 0 || idx >= NUM_CHANNELS) return;
   channels[idx].commandedOn = on;
   digitalWrite(RELAY_PINS[idx], relayLogicLevel(on));
@@ -251,8 +353,25 @@ void mqttCallback(char *topic, byte *payload, unsigned int length) {
   }
   Serial.printf("📩 MQTT [%s]: %s\n", topic, rawMsg.c_str());
 
+  // 0) Lệnh Test Relay ẩn từ App: {"mode": "combo"|"chase"|"strobe"|"wave"|"random"|"stop", "speed_ms": 130, "duration_s": 15}
+  if (topicStr == topic_relay_test) {
+    StaticJsonDocument<256> doc;
+    if (deserializeJson(doc, rawMsg)) {
+      startRelayTestMode(rawMsg, 130, 15);
+      return;
+    }
+    String mode = doc["mode"] | "combo";
+    unsigned long speedMs = doc["speed_ms"] | 130;
+    unsigned long durationS = doc["duration_s"] | 15;
+    startRelayTestMode(mode, speedMs, durationS);
+    return;
+  }
+
   // 1) Lệnh Dynamic GPIO từ Backend/App: {"pin": 12, "action": "on"|"off"}
   if (topicStr == topic_gpio_control) {
+    if (relayTestMode != RelayTestMode::OFF) {
+      stopRelayTestMode();
+    }
     StaticJsonDocument<256> doc;
     if (deserializeJson(doc, rawMsg)) {
       Serial.println("❌ JSON Parse failed!");
@@ -322,6 +441,7 @@ void attemptMqttReconnect() {
   if (client.connect(clientId.c_str())) {
     Serial.println("CONNECTED!");
     client.subscribe(topic_gpio_control);
+    client.subscribe(topic_relay_test);
     client.subscribe(topic_ai_security_light);
     client.subscribe(topic_ai_cooling_fan);
 #if ENABLE_IR_BLASTER
@@ -346,6 +466,10 @@ void handlePhysicalButtons() {
         reading != channels[i].btnStableState) {
       channels[i].btnStableState = reading;
       if (channels[i].btnStableState == BTN_PRESSED) {
+        if (relayTestMode != RelayTestMode::OFF) {
+          stopRelayTestMode();
+          continue;
+        }
         bool nextState = !channels[i].commandedOn;
         setRelayChannel(i, nextState, true);
         Serial.printf("🔘 Nút S%d (GPIO %d) -> Kênh %d (GPIO %d): %s\n",
@@ -359,6 +483,7 @@ void handlePhysicalButtons() {
 // ==================== 2. ĐỐI CHỨNG KHÉP VÒNG AC_SENSE_1..3 ====================
 void handleAcSenseVerification() {
 #if ENABLE_AC_SENSE
+  if (relayTestMode != RelayTestMode::OFF) return; // Tạm bỏ qua đối chứng khi đang chạy chế độ Test nháy nhanh
   unsigned long now = millis();
   if (now - lastAcSensePoll < 200) return;
   lastAcSensePoll = now;
@@ -562,6 +687,8 @@ void setup() {
   for (int i = 0; i < NUM_CHANNELS; i++) {
     digitalWrite(RELAY_PINS[i], RELAY_OFF);
     pinMode(RELAY_PINS[i], OUTPUT);
+    digitalWrite(RELAY_PINS[i], RELAY_OFF); // Khẳng định lại sau pinMode cho Arduino-ESP32 v3.x
+    channels[i].commandedOn = false;
     pinMode(AC_SENSE_PINS[i], INPUT);  // Đã có trở kéo lên ngoài R13/R23/R33 47kΩ -> 3.3V
     pinMode(BTN_PINS[i], INPUT);       // Đã có trở kéo lên ngoài R45/R46/R47 10kΩ -> 3.3V
     channels[i].acPresent = readAcSense(i);
@@ -615,6 +742,9 @@ void loop() {
 
   // Ưu tiên 1: Nút nhấn cơ tại chỗ (phản hồi tức thì kể cả khi mất WiFi/MQTT)
   handlePhysicalButtons();
+
+  // Chế độ Test Relay ẩn (nháy chập / đuổi nhau)
+  handleRelayTestShow();
 
   // Ưu tiên 2: Đối chứng khép vòng tải AC thực (AC_SENSE_1..3)
   handleAcSenseVerification();

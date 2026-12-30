@@ -29,12 +29,12 @@
 #define ENABLE_OVERLOAD_CUTOFF   1   // 1 = Tự ngắt 3 relay khi công suất vượt ngưỡng bảo vệ
 #define ENABLE_IR_BLASTER        0   // 0 = Tắt mặc định (bật = 1 nếu gắn LED phát IR vào chân dự phòng GPIO16)
 
-// ==================== 3 KÊNH RELAY CÁCH LY QUANG (Active-HIGH theo mạch thực tế) ====================
+// ==================== 3 KÊNH RELAY CÁCH LY QUANG (Active-LOW chuẩn LINHV3) ====================
 #define PIN_RELAY_1       12   // IN1 -> U7(PC817) -> Q1(S8050) -> K1 -> J5
 #define PIN_RELAY_2       8    // IN2 -> U4(PC817) -> Q2(S8050) -> K2 -> J8
 #define PIN_RELAY_3       7    // IN3 -> U5(PC817) -> Q3(S8050) -> K3 -> J9
-#define RELAY_ON          HIGH
-#define RELAY_OFF         LOW
+#define RELAY_ON          LOW
+#define RELAY_OFF         HIGH
 
 // ==================== 3 KÊNH PHẢN HỒI TẢI THỰC AC 220V (Active-LOW) ====================
 #define PIN_AC_SENSE_1    11   // AC_SENSE_1 <- U6(817C) <- L_OUT_1
